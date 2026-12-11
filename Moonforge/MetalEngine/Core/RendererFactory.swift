@@ -19,24 +19,28 @@ protocol IRendererFactory {
 // MARK: - Default Renderer Factory Implementation
 
 final class DefaultRendererFactory: IRendererFactory {
-    private let device: MTLDevice?
+    private let commandQueue: MTLCommandQueue?
     private let logger: MetalLogger
     private let configuration: MetalConfiguration
 
-    init(device: MTLDevice?, logger: MetalLogger, configuration: MetalConfiguration) {
-        self.device = device
+    convenience init(device: MTLDevice?, logger: MetalLogger, configuration: MetalConfiguration) {
+        self.init(commandQueue: device?.makeCommandQueue(), logger: logger, configuration: configuration)
+    }
+
+    init(commandQueue: MTLCommandQueue?, logger: MetalLogger, configuration: MetalConfiguration) {
+        self.commandQueue = commandQueue
         self.logger = logger
         self.configuration = configuration
     }
 
     @MainActor
     func makeRenderer() -> SceneRenderer? {
-        guard let device = device else {
-            logger.log("Cannot create SceneRenderer: Metal device is not available", level: .error)
+        guard let commandQueue else {
+            logger.log("Cannot create SceneRenderer: Metal command queue is not available", level: .error)
             return nil
         }
         return SceneRenderer(
-            device: device,
+            commandQueue: commandQueue,
             logger: logger,
             configuration: configuration
         )

@@ -43,7 +43,10 @@ final class SceneViewModel: MetalRendererDelegate {
         }
     }
 
-    var errorMessage: String?
+    private(set) var errorMessage: String?
+    private(set) var setupAttempt = 0
+    @ObservationIgnored private var failedGeometry: String?
+    @ObservationIgnored private(set) var geometryTask: Task<Void, Never>?
 
     // MARK: - Computed Properties (from debugService)
 
@@ -134,6 +137,11 @@ final class SceneViewModel: MetalRendererDelegate {
 
         renderer.delegate = self
     }
+
+    deinit {
+        geometryTask?.cancel()
+    }
+
     // MARK: - State Updates
 
     func updateRotationSensitivity(_ value: Double) {
@@ -145,28 +153,59 @@ final class SceneViewModel: MetalRendererDelegate {
     }
 
     func clearError() {
+        failedGeometry = nil
         errorMessage = nil
     }
 
     func setError(_ message: String) {
+        failedGeometry = nil
         errorMessage = message
     }
 
-    func selectGeometry(_ name: String) {
-        guard selectedGeometry != name else { return }
+    func reportSetupFailure(_ error: Error) -> AppError {
+        let failure = AppError.rendererSetupFailed(error)
+        setError(failure.localizedDescription)
+        return failure
+    }
 
-        Task {
+    func retry() {
+        guard errorMessage != nil else { return }
+        let name = failedGeometry
+        clearError()
+        if let name {
+            loadGeometry(name)
+        } else {
+            setupAttempt += 1
+        }
+    }
+
+    func selectGeometry(_ name: String) {
+        guard geometryTask != nil || selectedGeometry != name else { return }
+        loadGeometry(name)
+    }
+
+    private func loadGeometry(_ name: String) {
+        geometryTask?.cancel()
+        clearError()
+        geometryTask = Task { [weak self, switchGeometryUseCase] in
+            defer {
+                if !Task.isCancelled { self?.geometryTask = nil }
+            }
             do {
+                try Task.checkCancellation()
                 try await switchGeometryUseCase.execute(geometryName: name)
+                guard let self, !Task.isCancelled else { return }
                 selectedGeometry = switchGeometryUseCase.getCurrentGeometry()
                 clearError()
                 logger.log("Geometry switched to: \(name)", level: .info)
             } catch is CancellationError {
                 return
             } catch {
+                guard let self, !Task.isCancelled else { return }
                 selectedGeometry = switchGeometryUseCase.getCurrentGeometry()
                 logger.log("Failed to switch geometry: \(error.localizedDescription)", level: .error)
                 setError(error.localizedDescription)
+                failedGeometry = name
             }
         }
     }
@@ -217,6 +256,8 @@ final class SceneViewModel: MetalRendererDelegate {
 
     @MainActor
     func renderer(_ renderer: MetalRenderable, didFailWithError error: Error) {
+        // Manual switches also throw to loadGeometry, which knows the retry target.
+        guard geometryTask == nil else { return }
         setError(error.localizedDescription)
     }
 

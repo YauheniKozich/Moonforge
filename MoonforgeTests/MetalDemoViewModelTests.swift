@@ -76,6 +76,94 @@ final class SceneViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.errorMessage)
     }
 
+    func testReturningToCurrentGeometrySupersedesPendingSwitch() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        viewModel.selectedGeometry = "cube"
+        var finish: CheckedContinuation<Void, Never>?
+        await withCheckedContinuation { started in
+            renderer.beforeSwitch = { name in
+                guard name == "usdz" else { return }
+                await withCheckedContinuation { continuation in
+                    finish = continuation
+                    started.resume()
+                }
+                throw MetalError.modelLoadingFailed("Late failure")
+            }
+            viewModel.selectGeometry("usdz")
+        }
+        let pending = viewModel.geometryTask
+        viewModel.selectGeometry("cube")
+        let latest = viewModel.geometryTask
+        finish?.resume()
+        await latest?.value
+        await pending?.value
+        XCTAssertEqual(renderer.requests, ["usdz", "cube"])
+        XCTAssertEqual(viewModel.selectedGeometry, "cube")
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    func testRetryLoadsFailedGeometry() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        renderer.beforeSwitch = { _ in throw MetalError.modelLoadingFailed("Unavailable") }
+        viewModel.selectGeometry("model")
+        await viewModel.geometryTask?.value
+        XCTAssertNotNil(viewModel.errorMessage)
+        renderer.beforeSwitch = nil
+        viewModel.retry()
+        await viewModel.geometryTask?.value
+        XCTAssertEqual(renderer.requests, ["model", "model"])
+        XCTAssertEqual(viewModel.selectedGeometry, "model")
+        XCTAssertNil(viewModel.errorMessage)
+        XCTAssertEqual(viewModel.setupAttempt, 0)
+    }
+
+    func testInitialModelFailureRetriesSceneSetup() throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        renderer.delegate?.renderer(renderer, didFailWithError: MetalError.modelLoadingFailed("Initial model"))
+        XCTAssertNotNil(viewModel.errorMessage)
+        viewModel.retry()
+        viewModel.retry()
+        XCTAssertEqual(viewModel.setupAttempt, 1)
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    func testSetupRetryRunsOnceAndPreservesError() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        let view = MTKView(frame: .zero, device: renderer.device)
+        let (errors, continuation) = AsyncStream<AppError>.makeStream()
+        var iterator = errors.makeAsyncIterator()
+        let coordinator = GestureCoordinator(sensitivity: .init(), onError: { error in
+            continuation.yield(viewModel.reportSetupFailure(error))
+        }, onPinchTelemetry: nil)
+        renderer.setupError = MetalError.libraryCreationFailed
+        coordinator.setup(renderer: renderer, mtkView: view, attempt: viewModel.setupAttempt)
+        guard case .rendererSetupFailed? = await iterator.next() else { return XCTFail("Wrong error") }
+        XCTAssertEqual(viewModel.errorMessage, "Renderer setup failed: Failed to create Metal library")
+        renderer.setupError = nil
+        viewModel.retry()
+        coordinator.setup(renderer: renderer, mtkView: view, attempt: viewModel.setupAttempt)
+        coordinator.setup(renderer: renderer, mtkView: view, attempt: viewModel.setupAttempt)
+        XCTAssertEqual(renderer.setupCount, 2)
+        XCTAssertNil(viewModel.errorMessage)
+    }
+
+    func testRendererUsesInjectedQueue() throws {
+        let device = try requireTestMetalDevice()
+        let queue = try XCTUnwrap(device.makeCommandQueue())
+        let renderer = try XCTUnwrap(DIContainer(device: device, commandQueue: queue).makeRenderer())
+        XCTAssertTrue(renderer.commandQueue === queue)
+        renderer.cleanup()
+    }
+
+    func testMissingQueueReturnsNoRenderer() {
+        let factory = DefaultRendererFactory(commandQueue: nil, logger: TestMetalLogger(), configuration: .default)
+        XCTAssertNil(factory.makeRenderer())
+    }
+
     // MARK: - Missing Metal Device Handling Tests
 
     func testDIContainerHandlesNilMetalDeviceGracefully() {
@@ -135,7 +223,23 @@ final class TestSceneRenderer: MetalRenderable, ObjectRotating, GeometrySwitchin
         self.device = device
     }
 
-    func setup(metalView: MTKView) throws {}
+    var requests: [String] = []
+    var beforeSwitch: (@MainActor (String) async throws -> Void)?
+    var setupError: Error?
+    var setupCount = 0
+
+    func setup(metalView: MTKView) throws {
+        setupCount += 1
+        if let setupError { throw setupError }
+    }
+
+    func switchGeometryAsync(named name: String) async throws {
+        requests.append(name)
+        try await beforeSwitch?(name)
+        try Task.checkCancellation()
+        switchGeometry(named: name)
+    }
+
     func updateRenderSnapshot(for view: MTKView) {}
     nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {}
     nonisolated func cleanup() {}

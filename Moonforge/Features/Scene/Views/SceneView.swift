@@ -41,9 +41,10 @@ struct SceneView: View {
                             rotation: validatedFloat(viewModel.rotationSensitivity)
                         ),
                         preferredFramesPerSecond: targetFrameRate,
-                        onError: { message in
-                            viewModel.setError(message)
-                            onError?(AppError.textureLoadingFailed)
+                        setupAttempt: viewModel.setupAttempt,
+                        onError: { error in
+                            let failure = viewModel.reportSetupFailure(error)
+                            onError?(failure)
                         }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
@@ -54,9 +55,7 @@ struct SceneView: View {
                     if let error = viewModel.errorMessage {
                         ErrorOverlayView(
                             message: error,
-                            onRetry: {
-                                viewModel.clearError()
-                            }
+                            onRetry: viewModel.retry
                         )
                     }
                 }

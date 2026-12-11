@@ -18,9 +18,8 @@ final class SceneRenderer: BaseRenderer {
     private(set) var initialGeometryName: String?
     private nonisolated let environment = OSAllocatedUnfairLock<GothicEnvironment?>(initialState: nil)
 
-    init(device: MTLDevice, logger: MetalLogger, configuration: MetalConfiguration) {
-        // Safe: MTLDevice always creates a command queue on iOS/macOS
-        let commandQueue = device.makeCommandQueue()!
+    init(commandQueue: MTLCommandQueue, logger: MetalLogger, configuration: MetalConfiguration) {
+        let device = commandQueue.device
         super.init(
             device: device,
             commandQueue: commandQueue,

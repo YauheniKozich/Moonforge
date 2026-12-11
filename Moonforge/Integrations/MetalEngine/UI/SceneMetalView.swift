@@ -20,19 +20,22 @@ struct SceneMetalView: UIViewRepresentable {
     private let renderer: MetalRenderable
     private let sensitivity: Sensitivity
     private let preferredFramesPerSecond: Int
-    private let onError: ((String) -> Void)?
+    private let setupAttempt: Int
+    private let onError: ((Error) -> Void)?
     private let onPinchTelemetry: ((Bool, Float) -> Void)?
 
     init(
         renderer: MetalRenderable,
         sensitivity: Sensitivity = Sensitivity(),
         preferredFramesPerSecond: Int = Settings.default.targetFrameRate,
-        onError: ((String) -> Void)? = nil,
+        setupAttempt: Int = 0,
+        onError: ((Error) -> Void)? = nil,
         onPinchTelemetry: ((Bool, Float) -> Void)? = nil
     ) {
         self.renderer = renderer
         self.sensitivity = sensitivity
         self.preferredFramesPerSecond = preferredFramesPerSecond
+        self.setupAttempt = setupAttempt
         self.onError = onError
         self.onPinchTelemetry = onPinchTelemetry
     }
@@ -52,7 +55,7 @@ struct SceneMetalView: UIViewRepresentable {
         let metalView = MTKView(frame: .zero, device: renderer.device)
         metalView.translatesAutoresizingMaskIntoConstraints = false
         configure(metalView)
-        context.coordinator.setup(renderer: renderer, mtkView: metalView)
+        context.coordinator.setup(renderer: renderer, mtkView: metalView, attempt: setupAttempt)
         context.coordinator.attach(metalView: metalView)
 
         metalView.isAccessibilityElement = true
@@ -122,6 +125,7 @@ struct SceneMetalView: UIViewRepresentable {
         }
 
         context.coordinator.sensitivity = sensitivity
+        context.coordinator.setup(renderer: renderer, mtkView: metalView, attempt: setupAttempt)
     }
 
     static func dismantleUIView(_ uiView: UIView, coordinator: GestureCoordinator) {
@@ -153,12 +157,12 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
 
     private weak var renderer: MetalRenderable?
     private var metalViewDelegate: MetalViewDelegate?
-    private let onError: ((String) -> Void)?
+    private let onError: ((Error) -> Void)?
     private let onPinchTelemetry: ((Bool, Float) -> Void)?
 
     init(
         sensitivity: SceneMetalView.Sensitivity,
-        onError: ((String) -> Void)?,
+        onError: ((Error) -> Void)?,
         onPinchTelemetry: ((Bool, Float) -> Void)?
     ) {
         self.sensitivity = sensitivity
@@ -166,7 +170,11 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         self.onPinchTelemetry = onPinchTelemetry
     }
 
-    func setup(renderer: MetalRenderable, mtkView: MTKView) {
+    private var lastSetupAttempt: Int?
+
+    func setup(renderer: MetalRenderable, mtkView: MTKView, attempt: Int) {
+        guard lastSetupAttempt != attempt else { return }
+        lastSetupAttempt = attempt
         self.renderer = renderer
 
         do {
@@ -178,7 +186,11 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
                 metalViewDelegate = delegate as? MetalViewDelegate
             }
         } catch {
-            onError?(error.localizedDescription)
+            // Defer observation changes until SwiftUI has finished updating the view.
+            Task { @MainActor [weak self] in
+                guard let self, lastSetupAttempt == attempt else { return }
+                onError?(error)
+            }
         }
     }
 
@@ -191,6 +203,7 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
     }
 
     func cleanup() {
+        lastSetupAttempt = nil
         renderer?.cleanup()
         renderer = nil
         metalView = nil

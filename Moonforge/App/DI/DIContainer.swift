@@ -53,7 +53,7 @@ final class DIContainer {
         self.metalLogger = metalLogger
         
         self.rendererFactory = rendererFactory ?? DefaultRendererFactory(
-            device: device,
+            commandQueue: self.commandQueue,
             logger: metalLogger,
             configuration: .default
         )

@@ -7,7 +7,7 @@ import MetalKit
 ///
 /// Использование:
 /// ```swift
-/// let metalEngine = MetalEngine(
+/// let metalEngine = try MetalEngine(
 ///     device: MTLCreateSystemDefaultDevice()!,
 ///     logger: logger,
 ///     configuration: .default
@@ -42,10 +42,11 @@ final class MetalEngine {
         device: MTLDevice,
         logger: MetalLogger,
         configuration: MetalConfiguration = .default
-    ) {
+    ) throws {
+        guard let commandQueue = device.makeCommandQueue() else { throw MetalError.commandQueueCreationFailed }
         self.configuration = configuration
         self.renderer = SceneRenderer(
-            device: device,
+            commandQueue: commandQueue,
             logger: logger,
             configuration: configuration
         )

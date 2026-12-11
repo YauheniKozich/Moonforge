@@ -179,8 +179,8 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         logger.log("BaseRenderer initialized [sessionId=\(sessionId)]", level: .info)
     }
 
-    convenience init(device: MTLDevice, logger: MetalLogger) {
-        let commandQueue = device.makeCommandQueue()!
+    convenience init?(device: MTLDevice, logger: MetalLogger) {
+        guard let commandQueue = device.makeCommandQueue() else { return nil }
         self.init(
             device: device,
             commandQueue: commandQueue,
@@ -219,7 +219,6 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
             shaderLibrary = try device.makeDefaultLibrary(bundle: .main)
         } catch {
             logger.log("Shader library creation failed: \(error.localizedDescription)", level: .error)
-            delegate?.renderer(self, didFailWithError: error)
             throw MetalError.libraryCreationFailed
         }
 
