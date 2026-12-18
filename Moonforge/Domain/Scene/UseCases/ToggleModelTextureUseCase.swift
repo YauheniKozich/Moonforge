@@ -21,24 +21,23 @@ protocol ToggleModelTextureUseCase {
 
 // MARK: - Default Implementation
 
-/// Default implementation using ModelTextureSwitching
+/// Default implementation using Domain's SceneServiceProtocol
 @MainActor
 final class DefaultToggleModelTextureUseCase: ToggleModelTextureUseCase {
-    private let modelTextureSwitcher: ModelTextureSwitching
-    private let logger: MetalLogger
+    private let sceneService: SceneServiceProtocol
+    private let logger: Logger
 
-    init(modelTextureSwitcher: ModelTextureSwitching, logger: MetalLogger) {
-        self.modelTextureSwitcher = modelTextureSwitcher
+    init(sceneService: SceneServiceProtocol, logger: Logger) {
+        self.sceneService = sceneService
         self.logger = logger
     }
 
     func execute() async {
-        let newValue = !modelTextureSwitcher.isModelTextureEnabled()
-        logger.log("Toggling model texture: \(newValue)", level: .debug)
-        modelTextureSwitcher.setModelTextureEnabled(newValue)
+        await sceneService.toggleModelTexture()
+        logger.log("Toggled model texture: \(sceneService.isModelTextureEnabled())", level: .debug)
     }
 
     func isModelTextureEnabled() -> Bool {
-        modelTextureSwitcher.isModelTextureEnabled()
+        sceneService.isModelTextureEnabled()
     }
 }

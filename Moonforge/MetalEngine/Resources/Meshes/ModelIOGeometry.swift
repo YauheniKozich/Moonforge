@@ -31,6 +31,7 @@ final class ModelIOGeometry: GeometrySource {
     let submeshes: [SubmeshGeometry]
     let preferredCameraDistance: Float?
     let boundsSize: SIMD3<Float>?
+    let isBlendingEnabled: Bool = true
     private let logger: MetalLogger?
 
     init(

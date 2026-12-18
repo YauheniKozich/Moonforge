@@ -39,14 +39,6 @@ final class TextureLoader: TextureLoading, @unchecked Sendable {
          .textureStorageMode: MTLStorageMode.private.rawValue]
     }
 
-    func loadSync(from url: URL) throws -> MTLTexture {
-        try MTKTextureLoader(device: device).newTexture(URL: url, options: options)
-    }
-
-    func loadSync(named name: String, bundle: Bundle) throws -> MTLTexture {
-        try MTKTextureLoader(device: device).newTexture(name: name, scaleFactor: 1, bundle: bundle, options: options)
-    }
-
     /// Загрузить текстуру из данных
     func load(from data: Data) async throws -> MTLTexture {
         let loader = MTKTextureLoader(device: device)

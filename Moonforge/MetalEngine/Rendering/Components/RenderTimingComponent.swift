@@ -31,17 +31,16 @@ final class RenderTimingComponent: Sendable {
     // MARK: - Configuration
 
     private let targetFrameTime: Float
+    private let fpsUpdateInterval: CFTimeInterval
 
     // MARK: - Initialization
 
-    init(targetFrameTime: Float) {
+    init(
+        targetFrameTime: Float = MetalConfiguration.Performance.targetFrameTime,
+        fpsUpdateInterval: CFTimeInterval = 1.0
+    ) {
         self.targetFrameTime = targetFrameTime
-    }
-
-    // MARK: - Default Initialization
-
-    convenience init() {
-        self.init(targetFrameTime: MetalConfiguration.Performance.targetFrameTime)
+        self.fpsUpdateInterval = max(0.05, fpsUpdateInterval)
     }
 
     // MARK: - Timing Updates
@@ -50,6 +49,10 @@ final class RenderTimingComponent: Sendable {
     ///
     /// - Returns: Delta time в секундах, ограниченная 2x target frame time
     func update() -> Float {
+        updateFrame().deltaTime
+    }
+
+    func updateFrame() -> (deltaTime: Float, updatedFPS: Double?) {
         stateLock.withLock { state in
             let currentTime = CACurrentMediaTime()
 
@@ -58,7 +61,7 @@ final class RenderTimingComponent: Sendable {
                 state.lastUpdateTime = currentTime
                 state.deltaTime = targetFrameTime
                 state.fpsUpdateTime = currentTime
-                return state.deltaTime
+                return (state.deltaTime, nil)
             }
 
             // Calculate delta time
@@ -74,13 +77,16 @@ final class RenderTimingComponent: Sendable {
             // Update FPS calculation
             state.frameCount += 1
             let fpsElapsed = currentTime - state.fpsUpdateTime
-            if fpsElapsed >= 1.0 {
-                state.currentFPS = Double(state.frameCount) / fpsElapsed
+            var updatedFPS: Double?
+            if fpsElapsed >= fpsUpdateInterval {
+                let fps = Double(state.frameCount) / fpsElapsed
+                state.currentFPS = fps
                 state.frameCount = 0
                 state.fpsUpdateTime = currentTime
+                updatedFPS = fps
             }
 
-            return state.deltaTime
+            return (state.deltaTime, updatedFPS)
         }
     }
 

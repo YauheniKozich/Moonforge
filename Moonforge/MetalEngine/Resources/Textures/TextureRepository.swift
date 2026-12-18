@@ -144,26 +144,6 @@ final class TextureRepository: @unchecked Sendable {
         }
     }
 
-    /// Synchronous compatibility path. Prefer loadTexture() for UI-owned loading.
-    func loadTextureSync() -> MTLTexture? {
-        guard !Task.isCancelled else { return nil }
-        let state = stateLock.withLockUnchecked { $0 }
-        if let texture = state.texture { return texture }
-        let key = resourceKey
-        if let texture = cache.get(key) {
-            return publish(texture, isFallback: false, generation: state.generation, key: key)
-        }
-        do {
-            let texture: MTLTexture
-            if let url = resourceURL { texture = try loader.loadSync(from: url) }
-            else { texture = try loader.loadSync(named: textureName, bundle: bundle) }
-            return publish(texture, isFallback: false, generation: state.generation, key: key)
-        } catch {
-            logger.log("Texture loading failed for \(textureName).\(textureExtension): \(error)", level: .warning)
-            return fallback(generation: state.generation)
-        }
-    }
-
     private func fallback(generation: UInt64) -> MTLTexture? {
         guard !Task.isCancelled else { return nil }
         let key = "fallback:\(resourceKey)"

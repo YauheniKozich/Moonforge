@@ -21,31 +21,31 @@ struct AppRootView: View {
             SceneView(
                 viewModel: sceneViewModel,
                 targetFrameRate: settingsViewModel.targetFrameRate,
+                isScenePresented: navigationState.path.isEmpty,
                 onOpenSettings: coordinator.navigateToSettings,
                 onError: coordinator.handle
             )
             .navigationDestination(for: NavigationDestination.self) { destination in
                 switch destination {
-                case .scene:
-                    SceneView(
-                        viewModel: sceneViewModel,
-                        targetFrameRate: settingsViewModel.targetFrameRate,
-                        onOpenSettings: coordinator.navigateToSettings,
-                        onError: coordinator.handle
-                    )
                 case .settings:
                     SettingsView(viewModel: settingsViewModel)
                         .toolbar(.visible, for: .navigationBar)
                         .statusBarHidden(false)
                 case .about:
                     AboutView(viewModel: aboutViewModelFactory())
+                        .toolbar(.visible, for: .navigationBar)
+                        .statusBarHidden(false)
                 case .error(let message):
                     RecoverableErrorView(message: message)
+                        .toolbar(.visible, for: .navigationBar)
+                        .statusBarHidden(false)
                 }
             }
         }
-        .preferredColorScheme(settingsViewModel.isDarkModeEnabled ? .dark : .light)
-        .environment(\.navigationState, navigationState)
+        .preferredColorScheme(settingsViewModel.appearance.colorScheme)
+        .onChange(of: settingsViewModel.rotationSensitivity, initial: true) { _, newValue in
+            sceneViewModel.updateRotationSensitivity(newValue)
+        }
     }
 }
 

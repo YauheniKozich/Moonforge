@@ -5,7 +5,7 @@
 //  Created by Yauheni Kozich on 17.03.26.
 //
 
-import Metal
+@preconcurrency import Metal
 import QuartzCore
 import Foundation
 import os.lock
@@ -13,7 +13,12 @@ import os.lock
 // MARK: - Pipeline Manager
 
 /// Manages render pipeline states
-public final class PipelineManager {
+final class PipelineManager: @unchecked Sendable {
+    private enum PipelineRequest {
+        case cached(MTLRenderPipelineState)
+        case uncached(cacheKey: String, descriptor: MTLRenderPipelineDescriptor)
+    }
+
     private let device: MTLDevice
 
     private let pipelineCache = LRUCache<String, MTLRenderPipelineState>(
@@ -23,11 +28,11 @@ public final class PipelineManager {
 
     // MARK: - Initialization
 
-    public init(device: MTLDevice) {
+    init(device: MTLDevice) {
         self.device = device
     }
 
-    public var pipelineCacheCount: Int {
+    var pipelineCacheCount: Int {
         pipelineCache.count
     }
 
@@ -40,32 +45,100 @@ public final class PipelineManager {
         vertexDescriptor: MTLVertexDescriptor,
         colorPixelFormat: MTLPixelFormat,
         depthStencilPixelFormat: MTLPixelFormat,
-        sampleCount: Int = 1
+        sampleCount: Int = 1,
+        isBlendingEnabled: Bool = false
     ) throws -> MTLRenderPipelineState {
+        switch preparePipelineRequest(
+            vertexFunction: vertexFunction,
+            fragmentFunction: fragmentFunction,
+            vertexDescriptor: vertexDescriptor,
+            colorPixelFormat: colorPixelFormat,
+            depthStencilPixelFormat: depthStencilPixelFormat,
+            sampleCount: sampleCount,
+            isBlendingEnabled: isBlendingEnabled
+        ) {
+        case .cached(let cached):
+            return cached
+        case .uncached(let cacheKey, let descriptor):
+            let pipelineState = try device.makeRenderPipelineState(descriptor: descriptor)
+            return storePipeline(pipelineState, forKey: cacheKey, depthStencilPixelFormat: depthStencilPixelFormat)
+        }
+    }
+
+    /// Create and cache pipeline state asynchronously without blocking the main actor.
+    func createPipelineAsync(
+        vertexFunction: MTLFunction,
+        fragmentFunction: MTLFunction,
+        vertexDescriptor: MTLVertexDescriptor,
+        colorPixelFormat: MTLPixelFormat,
+        depthStencilPixelFormat: MTLPixelFormat,
+        sampleCount: Int = 1,
+        isBlendingEnabled: Bool = false
+    ) async throws -> MTLRenderPipelineState {
+        try Task.checkCancellation()
+        switch preparePipelineRequest(
+            vertexFunction: vertexFunction,
+            fragmentFunction: fragmentFunction,
+            vertexDescriptor: vertexDescriptor,
+            colorPixelFormat: colorPixelFormat,
+            depthStencilPixelFormat: depthStencilPixelFormat,
+            sampleCount: sampleCount,
+            isBlendingEnabled: isBlendingEnabled
+        ) {
+        case .cached(let cached):
+            return cached
+        case .uncached(let cacheKey, let descriptor):
+            let pipelineState = try await device.makeRenderPipelineState(descriptor: descriptor)
+            try Task.checkCancellation()
+            return storePipeline(pipelineState, forKey: cacheKey, depthStencilPixelFormat: depthStencilPixelFormat)
+        }
+    }
+
+    private func preparePipelineRequest(
+        vertexFunction: MTLFunction,
+        fragmentFunction: MTLFunction,
+        vertexDescriptor: MTLVertexDescriptor,
+        colorPixelFormat: MTLPixelFormat,
+        depthStencilPixelFormat: MTLPixelFormat,
+        sampleCount: Int,
+        isBlendingEnabled: Bool
+    ) -> PipelineRequest {
         let cacheKey = makePipelineKey(
             vertexFunction: vertexFunction,
             fragmentFunction: fragmentFunction,
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
-            sampleCount: sampleCount
+            sampleCount: sampleCount,
+            isBlendingEnabled: isBlendingEnabled
         )
 
         if let cached = pipelineCache.value(forKey: cacheKey) {
-            return cached
+            return .cached(cached)
         }
 
-        // Use factory for descriptor creation
         let descriptor = PipelineDescriptorFactory.makeRenderPipelineDescriptor(
             vertexFunction: vertexFunction,
             fragmentFunction: fragmentFunction,
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
-            sampleCount: sampleCount
+            sampleCount: sampleCount,
+            isBlendingEnabled: isBlendingEnabled
         )
 
-        let pipelineState = try device.makeRenderPipelineState(descriptor: descriptor)
+        return .uncached(cacheKey: cacheKey, descriptor: descriptor)
+    }
+
+    private func storePipeline(
+        _ pipelineState: MTLRenderPipelineState,
+        forKey cacheKey: String,
+        depthStencilPixelFormat: MTLPixelFormat
+    ) -> MTLRenderPipelineState {
+        if let existing = pipelineCache.value(forKey: cacheKey) {
+            _ = depthStencilState(for: depthStencilPixelFormat)
+            return existing
+        }
         pipelineCache.setValue(pipelineState, forKey: cacheKey)
         _ = depthStencilState(for: depthStencilPixelFormat)
         return pipelineState
@@ -98,7 +171,8 @@ public final class PipelineManager {
         vertexDescriptor: MTLVertexDescriptor,
         colorPixelFormat: MTLPixelFormat,
         depthStencilPixelFormat: MTLPixelFormat,
-        sampleCount: Int
+        sampleCount: Int,
+        isBlendingEnabled: Bool
     ) -> String {
         // Предварительно рассчитываем ёмкость для уменьшения аллокаций
         var result = ""
@@ -112,7 +186,7 @@ public final class PipelineManager {
         result.append(String(colorPixelFormat.rawValue))
         result.append("|d:")
         result.append(String(depthStencilPixelFormat.rawValue))
-        result.append("|samples:\(sampleCount)")
+        result.append("|samples:\(sampleCount)|blend:\(isBlendingEnabled)")
 
         // Находим максимальный индекс атрибута для оптимизации
         var maxAttrIndex = 0

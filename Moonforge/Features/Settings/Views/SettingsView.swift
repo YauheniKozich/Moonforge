@@ -11,7 +11,7 @@ import SwiftUI
 
 /// Settings screen - app configuration
 struct SettingsView: View {
-    var viewModel: SettingsViewModel
+    @Bindable var viewModel: SettingsViewModel
 
     init(viewModel: SettingsViewModel) {
         self.viewModel = viewModel
@@ -19,20 +19,19 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section(header: Text("Appearance")) {
-                Toggle("Dark Mode", isOn: Binding(
-                    get: { viewModel.isDarkModeEnabled },
-                    set: { viewModel.isDarkModeEnabled = $0 }
-                ))
-                .accessibilityLabel("Dark Mode")
-                .accessibilityHint("Enable or disable dark mode")
+            Section("Appearance") {
+                Picker("Theme", selection: $viewModel.appearance) {
+                    ForEach(AppAppearance.allCases, id: \.self) { appearance in
+                        Text(appearance.title).tag(appearance)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .accessibilityLabel("Appearance theme")
+                .accessibilityHint("Choose system, light, or dark appearance")
             }
 
-            Section(header: Text("Performance")) {
-                Picker("Frame Rate", selection: Binding(
-                    get: { viewModel.targetFrameRate },
-                    set: { viewModel.targetFrameRate = $0 }
-                )) {
+            Section("Performance") {
+                Picker("Frame Rate", selection: $viewModel.targetFrameRate) {
                     ForEach(viewModel.availableFrameRates, id: \.self) { frameRate in
                         Text("\(frameRate) FPS").tag(frameRate)
                     }
@@ -41,7 +40,29 @@ struct SettingsView: View {
                 .accessibilityHint("Select maximum frame rate for rendering")
             }
 
-            Section(header: Text("About")) {
+            Section("Camera") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Orbit Sensitivity")
+                        Spacer()
+                        Text("\(sensitivityMultiplier, format: .number.precision(.fractionLength(1)))x")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { viewModel.rotationSensitivity.clamped(to: Settings.uiRotationSensitivityRange) },
+                            set: { viewModel.rotationSensitivity = $0 }
+                        ),
+                        in: Settings.uiRotationSensitivityRange,
+                        step: Settings.uiRotationSensitivityStep
+                    )
+                    .accessibilityLabel("Orbit Sensitivity")
+                    .accessibilityValue("\(sensitivityMultiplier.formatted(.number.precision(.fractionLength(1))))x")
+                }
+            }
+
+            Section("About") {
                 Button("About Moonforge") {
                     viewModel.navigateToAbout()
                 }
@@ -51,6 +72,10 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var sensitivityMultiplier: Double {
+        viewModel.rotationSensitivity / Settings.default.rotationSensitivity
     }
 }
 

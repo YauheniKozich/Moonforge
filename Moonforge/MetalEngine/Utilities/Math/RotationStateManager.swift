@@ -37,10 +37,10 @@ struct RotationStateData: Sendable {
 
 /// Thread-safe rotation state manager using OSAllocatedUnfairLock.
 /// Can be called from any thread (Main thread for UI input, Metal thread for rendering).
-public final class RotationStateManager: Sendable {
+final class RotationStateManager: Sendable {
     private let stateLock = OSAllocatedUnfairLock(initialState: RotationStateData())
 
-    public init() {}
+    init() {}
 
     /// Apply user input rotation
     func applyInput(x: Float, y: Float) {
@@ -65,7 +65,7 @@ public final class RotationStateManager: Sendable {
     }
 
     /// Check if rotation is active (for rendering optimization)
-    public var isMoving: Bool {
+    var isMoving: Bool {
         stateLock.withLock {
             abs($0.x) > 0.0001 || abs($0.y) > 0.0001 || abs($0.z) > 0.0001
         }

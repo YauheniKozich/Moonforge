@@ -18,8 +18,10 @@ protocol SettingsService: AnyObject {
 
 final class UserDefaultsSettingsService: SettingsService {
     private struct Keys {
-        static let isDarkModeEnabled = "isDarkModeEnabled"
+        static let appearance = "appearance"
+        static let legacyDarkModeEnabled = "isDarkModeEnabled"
         static let targetFrameRate = "targetFrameRate"
+        static let rotationSensitivity = "rotationSensitivity"
     }
 
     private let userDefaults: UserDefaults
@@ -29,17 +31,30 @@ final class UserDefaultsSettingsService: SettingsService {
     }
 
     func load() -> Settings {
-        let isDarkModeEnabled = userDefaults.object(forKey: Keys.isDarkModeEnabled) as? Bool ?? Settings.default.isDarkModeEnabled
+        let appearance: AppAppearance
+        if let rawAppearance = userDefaults.string(forKey: Keys.appearance),
+           let parsed = AppAppearance(rawValue: rawAppearance) {
+            appearance = parsed
+        } else if let legacyDarkMode = userDefaults.object(forKey: Keys.legacyDarkModeEnabled) as? Bool {
+            appearance = legacyDarkMode ? .dark : .light
+        } else {
+            appearance = Settings.default.appearance
+        }
+
         let targetFrameRate = userDefaults.object(forKey: Keys.targetFrameRate) as? Int ?? Settings.default.targetFrameRate
+        let rotationSensitivity = userDefaults.object(forKey: Keys.rotationSensitivity) as? Double ?? Settings.default.rotationSensitivity
         return Settings(
-            isDarkModeEnabled: isDarkModeEnabled,
-            targetFrameRate: targetFrameRate
+            appearance: appearance,
+            targetFrameRate: targetFrameRate,
+            rotationSensitivity: rotationSensitivity
         )
     }
 
     func save(_ settings: Settings) {
-        userDefaults.set(settings.isDarkModeEnabled, forKey: Keys.isDarkModeEnabled)
+        userDefaults.set(settings.appearance.rawValue, forKey: Keys.appearance)
+        userDefaults.removeObject(forKey: Keys.legacyDarkModeEnabled)
         userDefaults.set(settings.targetFrameRate, forKey: Keys.targetFrameRate)
+        userDefaults.set(settings.rotationSensitivity, forKey: Keys.rotationSensitivity)
     }
 }
 

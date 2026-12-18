@@ -93,10 +93,12 @@ protocol GeometrySource {
     /// Позволяет большим моделям вроде USDZ стартовать дальше от камеры.
     var preferredCameraDistance: Float? { get }
     var boundsSize: SIMD3<Float>? { get }
+    var isBlendingEnabled: Bool { get }
 }
 
 extension GeometrySource {
     var vertexBufferOffset: Int { 0 }
     var indexBufferOffset: Int { 0 }
     var boundsSize: SIMD3<Float>? { nil }
+    var isBlendingEnabled: Bool { false }
 }

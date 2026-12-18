@@ -10,12 +10,14 @@ import SwiftUI
 // MARK: - App Coordinator
 
 /// Main coordinator for app flow
+@MainActor
 final class AppCoordinator: Coordinator {
-    var children: [Coordinator] = []
-    var parent: Coordinator?
-
     private let container: DIContainer
     let navigationState: NavigationState
+    private lazy var sceneViewModel: SceneViewModel? = {
+        guard let renderer = container.makeRenderer() else { return nil }
+        return container.makeSceneViewModel(renderer: renderer)
+    }()
     private lazy var settingsViewModel: SettingsViewModel = {
         let viewModel = SettingsViewModel(settingsService: container.settingsService)
         viewModel.onNavigateToAbout = { [weak self] in
@@ -35,19 +37,19 @@ final class AppCoordinator: Coordinator {
 
     // MARK: - Factory Methods
 
-    @MainActor
-    func makeRootView() -> any View {
-        guard let renderer = container.makeRenderer() else {
-            return Text("Failed to create renderer")
+    @ViewBuilder
+    func makeRootView() -> some View {
+        if let sceneViewModel {
+            AppRootView(
+                coordinator: self,
+                sceneViewModel: sceneViewModel,
+                settingsViewModel: settingsViewModel,
+                aboutViewModelFactory: makeAboutViewModel,
+                navigationState: navigationState
+            )
+        } else {
+            Text("Failed to create renderer")
         }
-        let sceneViewModel = container.makeSceneViewModel(renderer: renderer)
-        return AppRootView(
-            coordinator: self,
-            sceneViewModel: sceneViewModel,
-            settingsViewModel: settingsViewModel,
-            aboutViewModelFactory: makeAboutViewModel,
-            navigationState: navigationState
-        )
     }
 
     func makeSettingsViewModel() -> SettingsViewModel {
@@ -70,15 +72,6 @@ final class AppCoordinator: Coordinator {
 
     func navigateToAbout() {
         navigateTo(.about)
-    }
-
-    func navigateBack() {
-        navigationState.pop()
-    }
-
-    func navigateToRoot() {
-        navigationState.popToRoot()
-        children.removeAll()
     }
 
     // MARK: - Private Properties
@@ -106,6 +99,4 @@ final class AppCoordinator: Coordinator {
 
 // MARK: - Error Handler
 
-extension AppCoordinator: ErrorHandler {
-    // Метод handle реализован в основном классе
-}
+extension AppCoordinator: ErrorHandler {}

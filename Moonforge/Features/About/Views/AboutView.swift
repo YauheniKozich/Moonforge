@@ -19,49 +19,23 @@ struct AboutView: View {
 
     var body: some View {
         List {
-            Section(header: Text("Application")) {
-                HStack {
-                    Text("Name")
-                    Spacer()
-                    Text(viewModel.appName)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Version")
-                    Spacer()
-                    Text(viewModel.appVersion)
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Build")
-                    Spacer()
-                    Text(viewModel.appBuild)
-                        .foregroundColor(.secondary)
-                }
+            Section("Application") {
+                LabeledContent("Name", value: viewModel.appName)
+                LabeledContent("Version", value: viewModel.appVersion)
+                LabeledContent("Build", value: viewModel.appBuild)
             }
 
-            Section(header: Text("Technology")) {
-                HStack {
-                    Text("Framework")
-                    Spacer()
-                    Text("Metal + SwiftUI")
-                        .foregroundColor(.secondary)
-                }
-
-                HStack {
-                    Text("Minimum iOS")
-                    Spacer()
-                    Text("iOS 17.0+")
-                        .foregroundColor(.secondary)
-                }
+            Section("Technology") {
+                LabeledContent("Framework", value: "Metal + SwiftUI")
+                LabeledContent("Minimum iOS", value: "iOS 18.0+")
             }
 
-            Section(header: Text("Developer")) {
-                Link("GitHub Repository", destination: URL(string: "https://github.com/YauheniKozich/SwiftMetal3D")!)
-                    .accessibilityLabel("GitHub Repository")
-                    .accessibilityHint("Opens GitHub in browser")
+            if let repositoryURL = URL(string: "https://github.com/YauheniKozich/Moonforge") {
+                Section("Developer") {
+                    Link("GitHub Repository", destination: repositoryURL)
+                        .accessibilityLabel("GitHub Repository")
+                        .accessibilityHint("Opens GitHub in browser")
+                }
             }
         }
         .navigationTitle("About")

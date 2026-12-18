@@ -20,7 +20,7 @@ enum MetalError: Error, LocalizedError, CustomStringConvertible {
     case bufferCreationFailed
     case samplerCreationFailed
 
-    public var localizedDescription: String {
+    var localizedDescription: String {
         switch self {
         case .deviceNotFound: return "Metal device not available"
         case .commandQueueCreationFailed: return "Failed to create command queue"
@@ -34,7 +34,7 @@ enum MetalError: Error, LocalizedError, CustomStringConvertible {
         }
     }
 
-    public var errorDescription: String? { localizedDescription }
+    var errorDescription: String? { localizedDescription }
 
-    public var description: String { localizedDescription }
+    var description: String { localizedDescription }
 }

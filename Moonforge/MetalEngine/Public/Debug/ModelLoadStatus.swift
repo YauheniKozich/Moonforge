@@ -16,7 +16,7 @@ enum ModelLoadStatus: String, Sendable {
     case loading = "Loading"
     case notApplicable = "-"
 
-    public static func from(error: Error) -> ModelLoadStatus {
+    static func from(error: Error) -> ModelLoadStatus {
         guard let metalError = error as? MetalError else { return .failed }
         switch metalError {
         case .modelLoadingFailed(let details):

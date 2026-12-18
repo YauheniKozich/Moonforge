@@ -79,12 +79,6 @@ final class DIContainer {
 
     func makeTextureRepository() -> TextureRepository? {
         guard let device = device else { return nil }
-
-        let logger = self.logger
-        let metalLogger = AppMetalLogger { message, level in
-            logger.log(message, level: level)
-        }
-
         return TextureRepository(device: device, logger: metalLogger)
     }
 
@@ -94,50 +88,35 @@ final class DIContainer {
     func makeSceneUseCases(renderer: SceneRenderer) -> (
         switchGeometryUseCase: SwitchGeometryUseCase,
         toggleModelTextureUseCase: ToggleModelTextureUseCase,
-        adjustCameraUseCase: AdjustCameraUseCase,
         sceneService: SceneServiceProtocol
     ) {
-        let logger = self.logger
-        let metalLogger = AppMetalLogger { message, level in
-            logger.log(message, level: level)
-        }
-
         let sceneService = SceneServiceAdapter(renderer: renderer, logger: metalLogger)
 
         let switchGeometryUseCase = DefaultSwitchGeometryUseCase(
-            geometrySwitcher: renderer,
-            logger: metalLogger
+            sceneService: sceneService,
+            logger: logger
         )
 
         let toggleModelTextureUseCase = DefaultToggleModelTextureUseCase(
-            modelTextureSwitcher: renderer,
-            logger: metalLogger
+            sceneService: sceneService,
+            logger: logger
         )
 
-        let adjustCameraUseCase = DefaultAdjustCameraUseCase(
-            cameraController: renderer,
-            logger: metalLogger
-        )
-
-        return (switchGeometryUseCase, toggleModelTextureUseCase, adjustCameraUseCase, sceneService)
+        return (switchGeometryUseCase, toggleModelTextureUseCase, sceneService)
     }
 
     @MainActor
     func makeSceneViewModel(renderer: SceneRenderer) -> SceneViewModel {
         let useCases = makeSceneUseCases(renderer: renderer)
 
-        let logger = self.logger
-        let metalLogger = AppMetalLogger { message, level in
-            logger.log(message, level: level)
-        }
-
         return SceneViewModel(
             switchGeometryUseCase: useCases.switchGeometryUseCase,
             toggleModelTextureUseCase: useCases.toggleModelTextureUseCase,
-            adjustCameraUseCase: useCases.adjustCameraUseCase,
             sceneService: useCases.sceneService,
             renderer: renderer,
-            logger: metalLogger
+            debugInfoProvider: renderer,
+            objectRotator: renderer,
+            logger: logger
         )
     }
 }

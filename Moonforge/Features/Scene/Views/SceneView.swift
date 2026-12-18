@@ -15,18 +15,26 @@ import MetalKit
 struct SceneView: View {
     var viewModel: SceneViewModel
     var targetFrameRate: Int
+    var isScenePresented: Bool
     var onOpenSettings: (() -> Void)?
     var onError: ((Error) -> Void)?
+    @Environment(\.scenePhase) private var scenePhase
     @State private var isDebugPanelVisible = false
+
+    private var isSceneActive: Bool {
+        scenePhase == .active && isScenePresented
+    }
 
     init(
         viewModel: SceneViewModel,
         targetFrameRate: Int = Settings.default.targetFrameRate,
+        isScenePresented: Bool = true,
         onOpenSettings: (() -> Void)? = nil,
         onError: ((Error) -> Void)? = nil
     ) {
         self.viewModel = viewModel
         self.targetFrameRate = targetFrameRate
+        self.isScenePresented = isScenePresented
         self.onOpenSettings = onOpenSettings
         self.onError = onError
     }
@@ -34,13 +42,14 @@ struct SceneView: View {
     var body: some View {
         VStack(spacing: 0) {
             GeometryReader { _ in
-                ZStack(alignment: .topLeading) {
+                ZStack(alignment: .center) {
                     SceneMetalView(
                         renderer: viewModel.renderer,
                         sensitivity: .init(
                             rotation: validatedFloat(viewModel.rotationSensitivity)
                         ),
                         preferredFramesPerSecond: targetFrameRate,
+                        isPaused: !isSceneActive,
                         setupAttempt: viewModel.setupAttempt,
                         onError: { error in
                             let failure = viewModel.reportSetupFailure(error)
@@ -51,6 +60,14 @@ struct SceneView: View {
                     .ignoresSafeArea(.container)
                     .background(Color(UIColor.systemBackground).ignoresSafeArea())
                     .accessibilityLabel(Text("3D Model View"))
+
+                    if viewModel.isLoading {
+                        ProgressView("Loading scene…")
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 14)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .accessibilityLabel("Loading scene")
+                    }
 
                     if let error = viewModel.errorMessage {
                         ErrorOverlayView(
@@ -63,13 +80,14 @@ struct SceneView: View {
                 .overlay(
                     VStack {
                         HStack {
+                            fpsBadge
                             Spacer()
                             if let onOpenSettings {
                                 Button(action: onOpenSettings) {
                                     Image(systemName: "gearshape")
                                         .padding()
                                         .background(Color.black.opacity(0.6))
-                                        .foregroundColor(.white)
+                                        .foregroundStyle(.white)
                                         .clipShape(Circle())
                                 }
                                 .accessibilityLabel("Open settings")
@@ -80,9 +98,11 @@ struct SceneView: View {
                                 Image(systemName: "slider.horizontal.3")
                                     .padding()
                                     .background(Color.black.opacity(0.6))
-                                    .foregroundColor(.white)
+                                    .foregroundStyle(.white)
                                     .clipShape(Circle())
                             }
+                            .accessibilityLabel("Toggle render debug panel")
+                            .accessibilityValue(isDebugPanelVisible ? "shown" : "hidden")
                         }
                         .padding()
                         Spacer()
@@ -104,12 +124,6 @@ struct SceneView: View {
                     .presentationDetents([.height(280)])
                     .presentationDragIndicator(.visible)
                     .presentationBackgroundInteraction(.enabled(upThrough: .height(280)))
-                    .onAppear {
-                        viewModel.startDebugPolling()
-                    }
-                    .onDisappear {
-                        viewModel.stopDebugPolling()
-                    }
                 }
             }
         }
@@ -122,12 +136,31 @@ struct SceneView: View {
             viewModel.stopDebugPolling()
         }
         .onChange(of: isDebugPanelVisible) { _, isVisible in
-            if isVisible {
+            if isVisible, isSceneActive {
                 viewModel.startDebugPolling()
             } else {
                 viewModel.stopDebugPolling()
             }
         }
+        .onChange(of: isSceneActive) { _, isActive in
+            viewModel.handleSceneActivityChange(
+                isActive: isActive,
+                isDebugPanelVisible: isDebugPanelVisible
+            )
+        }
+    }
+
+    private var fpsBadge: some View {
+        let formattedFPS = viewModel.fps.map { String(format: "%.1f", $0) } ?? "--"
+        return Text("\(formattedFPS) FPS")
+            .font(.caption.monospacedDigit().weight(.semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.6), in: Capsule())
+            .allowsHitTesting(false)
+            .accessibilityLabel("Frames per second")
+            .accessibilityValue(viewModel.fps.map { "\(Int($0.rounded())) FPS" } ?? "Measuring")
     }
 
     private func validatedFloat(_ value: Double) -> Float {

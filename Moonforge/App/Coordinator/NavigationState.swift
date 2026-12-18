@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import Combine
 
 // MARK: - Navigation Destination
 
@@ -14,7 +13,6 @@ import Combine
 enum NavigationDestination: Hashable {
     case settings
     case about
-    case scene
     case error(String)  // Use String instead of AppError for Hashable conformance
 }
 
@@ -23,11 +21,7 @@ enum NavigationDestination: Hashable {
 /// State object for managing navigation state
 @Observable
 final class NavigationState {
-    // MARK: - Published Properties
-
     var path = NavigationPath()
-
-    // MARK: - Navigation Methods
 
     func push(_ destination: NavigationDestination) {
         path.append(destination)
@@ -44,32 +38,5 @@ final class NavigationState {
 
     func canPop() -> Bool {
         !path.isEmpty
-    }
-
-    // MARK: - Convenience Methods
-
-    func navigateToSettings() {
-        push(.settings)
-    }
-
-    func navigateToAbout() {
-        push(.about)
-    }
-
-    func navigateToCubeRenderer() {
-        push(.scene)
-    }
-}
-
-// MARK: - Environment Key
-
-private struct NavigationStateKey: EnvironmentKey {
-    static var defaultValue: NavigationState? { nil }
-}
-
-extension EnvironmentValues {
-    var navigationState: NavigationState? {
-        get { self[NavigationStateKey.self] }
-        set { self[NavigationStateKey.self] = newValue }
     }
 }

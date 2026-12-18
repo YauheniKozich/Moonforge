@@ -33,7 +33,8 @@ struct PipelineDescriptorFactory {
         colorPixelFormat: MTLPixelFormat,
         depthStencilPixelFormat: MTLPixelFormat,
         label: String = "RenderPipeline",
-        sampleCount: Int = 1
+        sampleCount: Int = 1,
+        isBlendingEnabled: Bool = false
     ) -> MTLRenderPipelineDescriptor {
         let descriptor = MTLRenderPipelineDescriptor()
         descriptor.label = label
@@ -45,36 +46,13 @@ struct PipelineDescriptorFactory {
         descriptor.rasterSampleCount = sampleCount
         
         // Standard configuration
-        descriptor.colorAttachments[0].isBlendingEnabled = fragmentFunction.name == MetalConfiguration.Shaders.modelFragment
+        descriptor.colorAttachments[0].isBlendingEnabled = isBlendingEnabled
         descriptor.colorAttachments[0].rgbBlendOperation = .add
         descriptor.colorAttachments[0].alphaBlendOperation = .add
         descriptor.colorAttachments[0].sourceRGBBlendFactor = .sourceAlpha
         descriptor.colorAttachments[0].sourceAlphaBlendFactor = .sourceAlpha
         descriptor.colorAttachments[0].destinationRGBBlendFactor = .oneMinusSourceAlpha
         descriptor.colorAttachments[0].destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        
-        return descriptor
-    }
-
-    /// Создать render pipeline descriptor с blending
-    static func makeBlendedRenderPipelineDescriptor(
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction,
-        vertexDescriptor: MTLVertexDescriptor,
-        colorPixelFormat: MTLPixelFormat,
-        depthStencilPixelFormat: MTLPixelFormat,
-        label: String = "RenderPipelineBlended"
-    ) -> MTLRenderPipelineDescriptor {
-        let descriptor = makeRenderPipelineDescriptor(
-            vertexFunction: vertexFunction,
-            fragmentFunction: fragmentFunction,
-            vertexDescriptor: vertexDescriptor,
-            colorPixelFormat: colorPixelFormat,
-            depthStencilPixelFormat: depthStencilPixelFormat,
-            label: label
-        )
-        
-        descriptor.colorAttachments[0].isBlendingEnabled = true
         
         return descriptor
     }

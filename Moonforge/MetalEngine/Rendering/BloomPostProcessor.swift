@@ -3,33 +3,40 @@
 /// Mutable CPU state is accessed only under BaseRenderer.bloomLock. Frame textures are
 /// encoded on the renderer's single command queue; Metal tracks the pass hazards.
 final class BloomPostProcessor: @unchecked Sendable {
-    static let scenePixelFormat: MTLPixelFormat = .rgba16Float
+    static let scenePixelFormat = MetalConfiguration.Bloom.scenePixelFormat
+    static let pyramidLevels = MetalConfiguration.Bloom.pyramidLevels
+
     struct Frame: @unchecked Sendable {
         let scene: MTLTexture
         let multisample: MTLTexture?
-        let bright: MTLTexture
-        let blurred: MTLTexture
+        let downsampleChain: [MTLTexture]
+        let upsampleChain: [MTLTexture]
+
+        var finalBloomTexture: MTLTexture {
+            upsampleChain[0]
+        }
     }
 
     private let device: MTLDevice
     private let extract: MTLComputePipelineState
-    private let blur: MTLComputePipelineState
+    private let downsample: MTLComputePipelineState
+    private let upsample: MTLComputePipelineState
     private let composite: MTLRenderPipelineState
     private var cachedFrame: Frame?
     private var cachedSampleCount = 0
 
-    init(device: MTLDevice, format: MTLPixelFormat) throws {
+    init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws {
         self.device = device
-        let library = try device.makeDefaultLibrary(bundle: .main)
         func function(_ name: String) throws -> MTLFunction {
             guard let function = library.makeFunction(name: name) else { throw MetalError.shaderFunctionNotFound(name) }
             return function
         }
-        extract = try device.makeComputePipelineState(function: function("bloom_extract"))
-        blur = try device.makeComputePipelineState(function: function("bloom_blur"))
+        extract = try device.makeComputePipelineState(function: function(MetalConfiguration.Shaders.bloomExtract))
+        downsample = try device.makeComputePipelineState(function: function(MetalConfiguration.Shaders.bloomDownsample))
+        upsample = try device.makeComputePipelineState(function: function(MetalConfiguration.Shaders.bloomUpsample))
         let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.vertexFunction = try function("vertex_bloom_composite")
-        descriptor.fragmentFunction = try function("fragment_bloom_composite")
+        descriptor.vertexFunction = try function(MetalConfiguration.Shaders.bloomCompositeVertex)
+        descriptor.fragmentFunction = try function(MetalConfiguration.Shaders.bloomCompositeFragment)
         descriptor.colorAttachments[0].pixelFormat = format
         composite = try device.makeRenderPipelineState(descriptor: descriptor)
     }
@@ -46,9 +53,32 @@ final class BloomPostProcessor: @unchecked Sendable {
             descriptor.usage = usage
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let scene = texture(width: target.width, height: target.height, format: Self.scenePixelFormat, usage: [.renderTarget,.shaderRead]),
-              let bright = texture(width: max(1,(target.width+3)/4), height: max(1,(target.height+3)/4), format: .rgba16Float, usage: [.shaderRead,.shaderWrite]),
-              let blurred = texture(width: bright.width, height: bright.height, format: .rgba16Float, usage: [.shaderRead,.shaderWrite]) else { return nil }
+        guard let scene = texture(width: target.width, height: target.height, format: Self.scenePixelFormat, usage: [.renderTarget, .shaderRead]) else {
+            return nil
+        }
+
+        var downsampleChain: [MTLTexture] = []
+        var upsampleChain: [MTLTexture] = []
+        downsampleChain.reserveCapacity(Self.pyramidLevels)
+        upsampleChain.reserveCapacity(Self.pyramidLevels - 1)
+
+        var levelWidth = max(1, (target.width + 3) / 4)
+        var levelHeight = max(1, (target.height + 3) / 4)
+        for level in 0..<Self.pyramidLevels {
+            guard let downTex = texture(width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]) else {
+                return nil
+            }
+            downsampleChain.append(downTex)
+            if level < Self.pyramidLevels - 1 {
+                guard let upTex = texture(width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]) else {
+                    return nil
+                }
+                upsampleChain.append(upTex)
+            }
+            levelWidth = max(1, (levelWidth + 1) / 2)
+            levelHeight = max(1, (levelHeight + 1) / 2)
+        }
+
         var multisample: MTLTexture?
         if target.sampleCount > 1 {
             let descriptor = MTLTextureDescriptor()
@@ -62,7 +92,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
             multisample = texture
         }
-        let frame = Frame(scene: scene, multisample: multisample, bright: bright, blurred: blurred)
+        let frame = Frame(scene: scene, multisample: multisample, downsampleChain: downsampleChain, upsampleChain: upsampleChain)
         cachedFrame = frame
         cachedSampleCount = target.sampleCount
         return frame
@@ -86,30 +116,74 @@ final class BloomPostProcessor: @unchecked Sendable {
         let threads = MTLSize(width: 8, height: 8, depth: 1)
         // Dispatch full groups for GPUs without non-uniform threadgroup support.
         // Kernels guard pixels outside the texture bounds in the final groups.
-        let groups = MTLSize(
-            width: (frame.bright.width + threads.width - 1) / threads.width,
-            height: (frame.bright.height + threads.height - 1) / threads.height,
-            depth: 1
-        )
-        // Tracked textures are synchronized across encoder boundaries. Explicit
-        // compute memory barriers are unavailable on some simulator GPUs.
-        func dispatch(_ pipeline: MTLComputePipelineState, source: MTLTexture,
-                      destination: MTLTexture, direction: SIMD2<Int32>? = nil) -> Bool {
+        func groups(for destination: MTLTexture) -> MTLSize {
+            MTLSize(
+                width: (destination.width + threads.width - 1) / threads.width,
+                height: (destination.height + threads.height - 1) / threads.height,
+                depth: 1
+            )
+        }
+
+        var bloomParams = MetalConfiguration.Bloom.shaderParameters
+
+        func encodeExtract(source: MTLTexture, destination: MTLTexture) -> Bool {
             guard let compute = commandBuffer.makeComputeCommandEncoder() else { return false }
-            compute.label = direction == nil ? "Bloom extraction" : "Bloom blur"
-            compute.setComputePipelineState(pipeline)
+            compute.label = "Bloom extraction"
+            compute.setComputePipelineState(extract)
             compute.setTexture(source, index: 0)
             compute.setTexture(destination, index: 1)
-            if var direction {
-                compute.setBytes(&direction, length: MemoryLayout<SIMD2<Int32>>.stride, index: 0)
-            }
-            compute.dispatchThreadgroups(groups, threadsPerThreadgroup: threads)
+            compute.setBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
+            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
             compute.endEncoding()
             return true
         }
-        guard dispatch(extract, source: frame.scene, destination: frame.bright),
-              dispatch(blur, source: frame.bright, destination: frame.blurred, direction: SIMD2<Int32>(1,0)),
-              dispatch(blur, source: frame.blurred, destination: frame.bright, direction: SIMD2<Int32>(0,1)) else { return }
+
+        func encodeDownsample(source: MTLTexture, destination: MTLTexture, level: Int) -> Bool {
+            guard let compute = commandBuffer.makeComputeCommandEncoder() else { return false }
+            compute.label = "Bloom downsample \(level)"
+            compute.setComputePipelineState(downsample)
+            compute.setTexture(source, index: 0)
+            compute.setTexture(destination, index: 1)
+            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
+            compute.endEncoding()
+            return true
+        }
+
+        func encodeUpsample(lower: MTLTexture, detail: MTLTexture, destination: MTLTexture, level: Int) -> Bool {
+            guard let compute = commandBuffer.makeComputeCommandEncoder() else { return false }
+            compute.label = "Bloom upsample \(level)"
+            compute.setComputePipelineState(upsample)
+            compute.setTexture(lower, index: 0)
+            compute.setTexture(detail, index: 1)
+            compute.setTexture(destination, index: 2)
+            compute.setBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
+            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
+            compute.endEncoding()
+            return true
+        }
+
+        guard encodeExtract(source: frame.scene, destination: frame.downsampleChain[0]) else { return }
+
+        for level in 1..<frame.downsampleChain.count {
+            guard encodeDownsample(
+                source: frame.downsampleChain[level - 1],
+                destination: frame.downsampleChain[level],
+                level: level
+            ) else { return }
+        }
+
+        for level in stride(from: frame.upsampleChain.count - 1, through: 0, by: -1) {
+            let lowerTexture = level == frame.upsampleChain.count - 1
+                ? frame.downsampleChain[level + 1]
+                : frame.upsampleChain[level + 1]
+            guard encodeUpsample(
+                lower: lowerTexture,
+                detail: frame.downsampleChain[level],
+                destination: frame.upsampleChain[level],
+                level: level
+            ) else { return }
+        }
+
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = original.colorAttachments[0].resolveTexture ?? original.colorAttachments[0].texture
         pass.colorAttachments[0].loadAction = .dontCare
@@ -118,7 +192,8 @@ final class BloomPostProcessor: @unchecked Sendable {
         encoder.label = "Bloom composite"
         encoder.setRenderPipelineState(composite)
         encoder.setFragmentTexture(frame.scene, index: 0)
-        encoder.setFragmentTexture(frame.bright, index: 1)
+        encoder.setFragmentTexture(frame.finalBloomTexture, index: 1)
+        encoder.setFragmentBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
     }

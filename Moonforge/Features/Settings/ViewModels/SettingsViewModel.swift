@@ -15,9 +15,9 @@ import Observation
 final class SettingsViewModel {
     // MARK: - Properties
 
-    var isDarkModeEnabled: Bool {
+    var appearance: AppAppearance {
         didSet {
-            guard !isApplyingStoredSettings, oldValue != isDarkModeEnabled else { return }
+            guard !isApplyingStoredSettings, oldValue != appearance else { return }
             saveSettings()
         }
     }
@@ -31,6 +31,19 @@ final class SettingsViewModel {
             }
 
             guard !isApplyingStoredSettings, oldValue != targetFrameRate else { return }
+            saveSettings()
+        }
+    }
+
+    var rotationSensitivity: Double {
+        didSet {
+            let validatedValue = Self.validatedSensitivity(rotationSensitivity)
+            if rotationSensitivity != validatedValue {
+                rotationSensitivity = validatedValue
+                return
+            }
+
+            guard !isApplyingStoredSettings, oldValue != rotationSensitivity else { return }
             saveSettings()
         }
     }
@@ -51,8 +64,9 @@ final class SettingsViewModel {
     init(settingsService: SettingsService) {
         self.settingsService = settingsService
         let settings = settingsService.load()
-        self.isDarkModeEnabled = settings.isDarkModeEnabled
+        self.appearance = settings.appearance
         self.targetFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
+        self.rotationSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
     }
 
     // MARK: - Settings Management
@@ -60,15 +74,17 @@ final class SettingsViewModel {
     func loadSettings() {
         let settings = settingsService.load()
         isApplyingStoredSettings = true
-        isDarkModeEnabled = settings.isDarkModeEnabled
+        appearance = settings.appearance
         targetFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
+        rotationSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
         isApplyingStoredSettings = false
     }
 
     func saveSettings() {
         let settings = Settings(
-            isDarkModeEnabled: isDarkModeEnabled,
-            targetFrameRate: targetFrameRate
+            appearance: appearance,
+            targetFrameRate: targetFrameRate,
+            rotationSensitivity: rotationSensitivity
         )
         settingsService.save(settings)
     }
@@ -87,5 +103,12 @@ final class SettingsViewModel {
         }
 
         return frameRate
+    }
+
+    private static func validatedSensitivity(_ sensitivity: Double) -> Double {
+        guard sensitivity.isFinite else {
+            return Settings.default.rotationSensitivity
+        }
+        return sensitivity.clamped(to: Settings.rotationSensitivityRange)
     }
 }

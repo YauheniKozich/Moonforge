@@ -77,7 +77,7 @@ struct SnapshotBuilder {
            let bounds = geometry.boundsSize, drawableSize.width > 0, drawableSize.height > 0 {
             let aspect = Float(drawableSize.width / drawableSize.height)
             let tangent = tan(MetalConfiguration.Geometry.fieldOfView * 0.5)
-            let fitDistance = (max(bounds.y * 0.5 / tangent, bounds.x * 0.5 / (tangent * aspect)) + bounds.z * 0.5) * 1.05
+            let fitDistance = (max(bounds.y * 0.5 / tangent, bounds.x * 0.5 / (tangent * aspect)) + bounds.z * 0.5) * MetalConfiguration.Camera.viewportFitPadding
             let referenceDistance = MetalConfiguration.Geometry.cameraDistance
             // Fit the initial frame to the viewport while preserving the user's relative zoom.
             fittedCamera.distance *= max(1, fitDistance / referenceDistance)
@@ -114,6 +114,7 @@ struct SnapshotBuilder {
             vertexBuffer: geometry.vertexBuffer,
             vertexBufferOffset: geometry.vertexBufferOffset,
             indexBufferOffset: geometry.indexBufferOffset,
+            shadowVertexLayout: makeShadowVertexLayout(from: geometry.vertexDescriptor),
             sampler: sampler,
             submeshes: submeshSnapshots,
             indexBuffer: legacyIndexBuffer,
@@ -124,8 +125,28 @@ struct SnapshotBuilder {
             useTexture: useTexture
         )
     }
-    
+
     // MARK: - Private Helpers
+
+    private static func makeShadowVertexLayout(from descriptor: MTLVertexDescriptor) -> ShadowVertexLayout? {
+        guard let positionAttr = descriptor.attributes[0],
+              positionAttr.format != .invalid,
+              let layout = descriptor.layouts[positionAttr.bufferIndex],
+              layout.stride > 0 else {
+            return nil
+        }
+        let uvAttr = descriptor.attributes[3]
+        let hasUV = uvAttr != nil && uvAttr!.format != .invalid && uvAttr!.bufferIndex == positionAttr.bufferIndex
+        return ShadowVertexLayout(
+            positionOffset: positionAttr.offset,
+            positionFormat: positionAttr.format,
+            uvOffset: hasUV ? uvAttr!.offset : nil,
+            uvFormat: hasUV ? uvAttr!.format : .invalid,
+            stride: layout.stride,
+            stepRate: layout.stepRate,
+            stepFunction: layout.stepFunction
+        )
+    }
     
     private static func buildSubmeshSnapshots(
         from submeshes: [SubmeshGeometry],

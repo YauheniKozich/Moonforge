@@ -21,6 +21,16 @@
 		BF66572A2CD0FACB00AF8C41 /* Moonforge.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Moonforge.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		BFD61DD630D57769002BF9AF /* Exceptions for "Moonforge" folder in "Moonforge" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = BF6657292CD0FACB00AF8C41 /* Moonforge */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
+
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		A10000000000000000000002 /* MoonforgeTests */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
@@ -29,6 +39,9 @@
 		};
 		BF66572C2CD0FACB00AF8C41 /* Moonforge */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				BFD61DD630D57769002BF9AF /* Exceptions for "Moonforge" folder in "Moonforge" target */,
+			);
 			path = Moonforge;
 			sourceTree = "<group>";
 		};
@@ -385,6 +398,7 @@
 				ENABLE_C_BOUNDS_SAFETY = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Moonforge/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Moonforge;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -399,6 +413,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = qwerty.MyMetal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Moonforge/Moonforge-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -415,6 +430,7 @@
 				ENABLE_C_BOUNDS_SAFETY = YES;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Moonforge/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = Moonforge;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -429,6 +445,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = qwerty.MyMetal;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Moonforge/Moonforge-Bridging-Header.h";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};

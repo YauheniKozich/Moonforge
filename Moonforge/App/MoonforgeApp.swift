@@ -13,7 +13,7 @@ struct MoonforgeApp: App {
 
     var body: some Scene {
         WindowGroup {
-            appState.rootView
+            appState.makeRootView()
         }
     }
 }
@@ -26,12 +26,14 @@ private final class AppState {
     private let container: DIContainer
     private let coordinator: AppCoordinator
 
-    let rootView: AnyView
-
     init() {
         self.container = DIContainer()
         self.coordinator = AppCoordinator(container: container)
         self.coordinator.start()
-        self.rootView = AnyView(coordinator.makeRootView())
+    }
+
+    @ViewBuilder
+    func makeRootView() -> some View {
+        coordinator.makeRootView()
     }
 }

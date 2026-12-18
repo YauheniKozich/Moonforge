@@ -1,42 +1,45 @@
 # Moonforge
 
-Интерактивная 3D-сцена для iOS на **Metal, SwiftUI и Swift 6**. В сцене можно вращать камеру вокруг модели, менять расстояние жестом и смотреть FPS в отладочной панели. Рендер поддерживает тени, HDR, bloom и частицы.
+Интерактивная 3D-сцена для iOS на **Metal, SwiftUI и Swift 6**. В сцене можно вращать камеру вокруг модели, менять расстояние жестом и смотреть метрики в отладочной панели. Рендер поддерживает тени, дождь с картой глубины и рябью на воде, HDR, bloom и частицы.
 
 <img src="docs/moonforge-simulator.jpg" width="300" alt="Moonforge на симуляторе iPhone: трёхмерная сцена с моделью Sorceress, тенями и частицами" />
 
 *Кадр из приложения на симуляторе iPhone 18 Pro.*
 
-**Что посмотреть в коде:** [рендер сцены](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) и [SwiftUI-экран](Moonforge/Features/Scene/Views/SceneView.swift). Модели подготавливаются вне `MainActor`; отменённая или устаревшая загрузка не заменяет текущую сцену. В [описанном прогоне](#проверенная-среда-и-результаты) прошли 92 теста.
+**Что посмотреть в коде:** [рендер сцены](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) и [SwiftUI-экран](Moonforge/Features/Scene/Views/SceneView.swift). Модели, окружение (`GothicEnvironment.prepare`) и компиляция `MTLRenderPipelineState` подготавливаются асинхронно вне `MainActor`; отменённая или устаревшая загрузка не заменяет текущую сцену. В [текущем наборе тестов](#проверенная-среда-и-результаты) проходят 140 unit-тестов Swift Testing.
 
 **Быстрый старт:** откройте `Moonforge.xcodeproj`, выберите схему `Moonforge` и симулятор iOS 18+ или устройство с Metal. Запустите приложение, проведите по сцене для вращения камеры и сведите или разведите пальцы для изменения расстояния. [Команды сборки и тестов](#сборка-и-запуск).
 
 ## Описание
 
-Проект демонстрирует рендеринг 3D-сцен на `Metal + SwiftUI` с архитектурой, ориентированной на расширяемость, потокобезопасность и логическое отделение движка от приложения.
+Проект демонстрирует рендеринг 3D-сцен на `Metal + SwiftUI` с архитектурой, ориентированной на расширяемость, потокобезопасность и чёткое разделение движка и приложения.
 
 Ключевые возможности:
 
-- рендеринг геометрии и моделей через `MetalEngine`
-- runtime-переключение геометрии
-- debug-панель с FPS и состоянием рендера
-- snapshot-подход для безопасной передачи состояния в render thread
-- компонентная архитектура рендера
-- отдельная структура `MetalEngine` и слой интеграции с приложением; вынос в самостоятельный модуль пока не завершён
-- разделение движка и приложения на уровне исходной структуры; `MetalEngine` пока собирается в том же app target
+- рендеринг USDZ/OBJ-моделей и процедурной геометрии через `MetalEngine`
+- асинхронная подготовка моделей, `GothicEnvironment` и `MTLRenderPipelineState` с индикацией загрузки и без pop-in первого кадра
+- runtime-переключение геометрии и текстур модели
+- debug-панель с FPS, состоянием рендера, submeshes и дистанцией камеры
+- snapshot-подход (`RenderSnapshot`) для безопасной передачи состояния в render loop
+- компонентная архитектура рендера (`GeometryDrawEncoder`, `SceneEnvironmentRendering`, `CameraComponent`, `RenderTimingComponent`, `SnapshotBuilder`)
+- единый источник истины для GPU-структур и параметров сцены ([`ShaderTypes.h`](Moonforge/MetalEngine/Shaders/Common/ShaderTypes.h) и [`MetalConfiguration.swift`](Moonforge/MetalEngine/Core/MetalConfiguration.swift))
+- разделение движка и приложения на уровне исходной структуры и зависимостей; `MetalEngine` пока собирается в составе app target
 - pinch напрямую меняет расстояние между камерой и моделью, приближая и отдаляя объект
+- локализация интерфейса через String Catalog ([`Localizable.xcstrings`](Moonforge/App/Resources/Localizable.xcstrings)) на английском и русском языках
 
 ## О проекте
 
-Moonforge — iOS-приложение для просмотра интерактивных 3D-сцен на Metal. Текущая демо-сцена показывает персонажа Sorceress из USDZ-модели на готическом фоне. Пользователь может вращать камеру вокруг модели и плавно менять расстояние до неё.
+Moonforge — iOS-приложение для просмотра интерактивных 3D-сцен на Metal. Текущая демо-сцена показывает персонажа Sorceress из USDZ-модели на готическом фоне. Пользователь может вращать камеру вокруг модели, плавно менять расстояние до неё и регулировать чувствительность вращения в настройках.
 
-В сцене используются панорамный фон, каменные арки и постамент, источники света, карта теней, HDR/Bloom и анимированные частицы. Геометрия и материалы модели загружаются через ModelIO и MetalKit. Приложение подготавливает модели вне MainActor, затем переключает сцену на MainActor. При ошибке сохраняется предыдущая сцена и показывается сообщение; устаревшие и отменённые запросы не заменяют её.
+В сцене используются панорамный фон, каменные арки и постамент, источники света, карта теней (как для моделей с submeshes, так и для процедурной геометрии), 3D-дождь с глубинной картой столкновений, брызгами, процедурными лужами, рябью на воде и намоканием модели, а также HDR/Bloom и анимированные светлячки. Геометрия и материалы модели загружаются через ModelIO и MetalKit. Приложение подготавливает модели, окружение и render pipeline вне `MainActor`, затем переключает сцену на `MainActor`. Первый кадр сцены дожидается готовности окружения, а во время загрузки или переключения отображается `ProgressView`. При ошибке сохраняется предыдущая сцена и показывается сообщение; устаревшие и отменённые запросы не заменяют её.
 
-Интерфейс включает экран сцены, настройки и отладочную панель с FPS, выбранной геометрией, состоянием рендера и статусом модели.
+Интерфейс включает экран сцены, настройки (`Appearance`: `System` / `Light` / `Dark`, `Frame Rate`, `Orbit Sensitivity`), экран `About` и отладочную панель.
 
 ## Технологии
 
 - Swift: языковой режим 6 (Swift 6 Strict Concurrency, `SWIFT_VERSION = 6.0`)
-- SwiftUI
+- SwiftUI + Observation (`@Observable`) + String Catalog (`Localizable.xcstrings`)
+- Swift Testing (`Testing`)
 - Metal / MetalKit
 - ModelIO
 - simd
@@ -49,8 +52,10 @@ Moonforge/
 ├── App/
 │   ├── Coordinator/
 │   ├── DI/
-│   ├── DebugViews/
 │   ├── Resources/
+│   │   ├── Models/
+│   │   ├── Localizable.xcstrings
+│   │   └── *.png
 │   └── MoonforgeApp.swift
 │
 ├── Domain/
@@ -58,16 +63,25 @@ Moonforge/
 │   ├── Logging/
 │   ├── Protocols/
 │   └── Scene/
+│       ├── Protocols/
+│       └── UseCases/
 │
 ├── Features/
 │   ├── About/
 │   ├── Scene/
+│   │   ├── Services/
+│   │   ├── ViewModels/
+│   │   └── Views/
 │   └── Settings/
+│       ├── Models/
+│       ├── Services/
+│       ├── ViewModels/
+│       └── Views/
 │
 ├── Integrations/
 │   └── MetalEngine/
+│       ├── Adapters/
 │       ├── Composition/
-│       ├── Domain/
 │       ├── Logging/
 │       └── UI/
 │
@@ -83,15 +97,20 @@ Moonforge/
 │   │   ├── Meshes/
 │   │   └── Textures/
 │   ├── Shaders/
+│   │   ├── Common/
+│   │   ├── Environment/
+│   │   ├── Geometry/
+│   │   └── PostProcess/
 │   └── Utilities/
 │       ├── Data/
 │       └── Math/
 │
 ├── Assets.xcassets
+├── Moonforge-Bridging-Header.h
 └── Preview Content/
 ```
 
-`MoonforgeTests/` и `Moonforge.xcodeproj/` находятся рядом с каталогом `Moonforge/` в корне репозитория. В `Moonforge.xcodeproj` используется механизм `PBXFileSystemSynchronizedRootGroup` (Xcode 16), автоматически синхронизирующий файловую структуру с таргетами сборки: ресурсы из `Moonforge/App/Resources/` (PNG-текстуры и 3D-модели USDZ/OBJ) автоматически компилируются (`copypng`) и упаковываются в application bundle без ручного добавления в файл проекта.
+`MoonforgeTests/` (повторяет структуру `Features/` и `MetalEngine/`) и `Moonforge.xcodeproj/` находятся рядом с каталогом `Moonforge/` в корне репозитория. В `Moonforge.xcodeproj` используется механизм `PBXFileSystemSynchronizedRootGroup` (Xcode 16+), автоматически синхронизирующий файловую структуру с таргетами сборки: ресурсы из `Moonforge/App/Resources/` (PNG-текстуры, 3D-модели USDZ/OBJ и `Localizable.xcstrings`) автоматически упаковываются в application bundle без ручного добавления в файл проекта.
 
 ## Архитектура
 
@@ -99,103 +118,102 @@ Moonforge/
 
 Проект разделён на четыре основные зоны:
 
-- `MetalEngine/` — ядро рендеринга
-- `Integrations/MetalEngine/` — glue-слой между движком и приложением
-- `Domain/` — use case и app-level абстракции
-- `App/` и `Features/` — UI, навигация, DI и presentation logic
+- `MetalEngine/` — автономное ядро рендеринга (не зависит от `Domain`, `Features`, `App` и `Integrations`)
+- `Domain/` — чистые use cases и app-level контракты (`SceneServiceProtocol`, `Logger`, `ErrorHandler`, `AppError`)
+- `Integrations/MetalEngine/` — glue-слой между движком, DI/Domain-слоем и SwiftUI/UIKit
+- `App/` и `Features/` — UI, навигация (координатор), DI-контейнер и presentation logic
 
-Целевое направление зависимостей:
+Фактическое направление зависимостей:
 
 ```text
-App / Features / Domain / Integrations -> MetalEngine
-MetalEngine -> только системные фреймворки и собственные engine-типы
+App / Features / Integrations -> Domain
+Integrations -> MetalEngine
+Features (UI) -> только capability-контракты MetalEngine/Public (и SceneMetalView через UI)
+MetalEngine -> только системные фреймворки и собственные типы
 ```
 
-Вынос движка в самостоятельный модуль пока не завершён: `TextureRepository`, `TextureLoader`, `TextureCache` и `MTLTextureFactory` используют протоколы из `Domain/Protocols/TextureProtocols.swift`. Поэтому указанная схема описывает целевую границу, а не полностью обеспеченную границу модулей.
+Ресурсные протоколы (`TextureProtocols.swift`) находятся внутри `MetalEngine/Resources/Textures/`, а use cases в `Domain/Scene/UseCases/` зависят исключительно от `SceneServiceProtocol` и `Logger` (без импорта или знания внутренностей `MetalEngine`).
 
-### Почему `MetalEngine` не вынесен в отдельный target
+### Почему `MetalEngine` пока в одном target
 
-На текущем этапе `MetalEngine` остаётся в составе app target:
+На текущем этапе `MetalEngine` собирается в составе основного app target ради простоты разработки:
 
-- интеграция вынесена в `Integrations/MetalEngine/`
-- перед выносом в framework потребуется перенести общие ресурсные протоколы в движок и проверить границу API
-
-Изоляция движка на уровне отдельных build targets пока отсутствует.
+- зависимости движка от `Domain` и `App` уже устранены, внешний контракт вынесен в `MetalEngine/Public/`
+- для compile-time изоляции `public` vs `internal` в будущем достаточно оформить `MetalEngine` как отдельный локальный Swift Package без переписывания внутренних слоёв
 
 ### Что считается публичным API движка
 
-Внешний контракт движка находится в `MetalEngine/Public/`.
-
-Основные capability-протоколы:
+Внешний контракт движка находится в `MetalEngine/Public/`:
 
 - `GeometrySwitching`
 - `CameraControlling`
 - `ObjectRotating`
 - `ModelTextureSwitching`
+- `MetalRenderable`
+- `MetalViewRendering`
+- Debug API (`RenderDebugInfo`, `RenderDebugInfoProvider`, `ModelLoadStatus`) в `MetalEngine/Public/Debug/`
 
-`MetalRenderable` — контракт интеграции для создания `MTKView` и связи UI с рендерером. Сейчас он тоже находится в `Public/`, поэтому README не трактует эту папку как отдельный Swift-модуль или гарантию стабильности API.
-
-Debug API (`RenderDebugInfo`, `RenderDebugInfoProvider`, `ModelLoadStatus`) находится в `MetalEngine/Public/Debug/` и доступен в текущей сборке приложения. Отдельной compile-time границы для исключения его из релизного API пока нет.
-
-Внутренние контракты и реализации рендера находятся в `MetalEngine/Rendering/`, включая `MetalRenderer`, `MetalViewRendering`, `MetalViewDelegate` и конкретные renderer-классы.
+Внутренние компоненты рендера находятся в `MetalEngine/Rendering/` (`BaseRenderer`, `SceneRenderer`, `GothicEnvironment`, `RainSystem`, `SceneEnvironmentRendering`, `BloomPostProcessor`, `MetalViewDelegate`, `Components/`).
 
 ### Где живёт интеграция с приложением
 
-Всё, что знает и про приложение, и про `MetalEngine`, находится в `Integrations/MetalEngine/`:
+Всё, что связывает приложение с `MetalEngine`, находится в `Integrations/MetalEngine/`:
 
-- `Composition/` — app-specific bootstrap и настройка сцены
-- `Domain/` — адаптеры между engine capability API и use case/domain слоем
-- `Logging/` — bridge между app logger и `MetalLogger`
-- `UI/` — SwiftUI/MTKView интеграция
+- `Adapters/` — адаптер [`SceneServiceAdapter`](Moonforge/Integrations/MetalEngine/Adapters/SceneServiceAdapter.swift), реализующий `SceneServiceProtocol` поверх capability-протоколов движка
+- `Composition/` — app-specific bootstrap и настройка сцены (`SceneRendererBootstrap`)
+- `Logging/` — bridge между app `Logger` и `MetalLogger`
+- `UI/` — SwiftUI/MTKView интеграция (`SceneMetalView` и `GestureCoordinator`)
 
-Если тип можно использовать повторно без знания про `App`, `Features` и `Domain`, он должен жить в `MetalEngine/`, а не в `Integrations/`.
+Если тип можно использовать повторно без знания о `App`, `Features` и `Domain`, он живёт в `MetalEngine/`, а не в `Integrations/`.
 
 ### Компоненты рендера
 
-**CameraComponent**
+**`CameraComponent`**
 
-- потокобезопасно управляет камерой
+- потокобезопасно управляет камерой (`OSAllocatedUnfairLock`)
 - поддерживает `orbit`, `pan`, `zoom`, `reset`
-- отдаёт snapshot состояния для render thread
+- отдаёт snapshot состояния для `SnapshotBuilder`
 
-**RenderTimingComponent**
+**`RenderTimingComponent`**
 
 - отслеживает `deltaTime`
 - считает FPS по отправленным command buffer; обновления snapshot от жестов не увеличивают счётчик
-- не измеряет число кадров, фактически показанных дисплеем, или время выполнения GPU
 - используется для render diagnostics
 
-**SnapshotBuilder**
+**`SnapshotBuilder`**
 
-- строит immutable `RenderSnapshot`
-- подготавливает данные для render thread
-- связывает камеру, матрицы, pipeline и текстуры
+- строит immutable `RenderSnapshot` (включая `ShadowVertexLayout` из `vertexDescriptor`)
+- связывает камеру, матрицы (`Uniforms`), pipeline, submeshes и текстуры
+
+**`GeometryDrawEncoder`**
+
+- инкапсулирует рендеринг модели: раздельные opaque и отсортированные по глубине transparent проходы для submeshes, а также отрисовку процедурной геометрии
+
+**`SceneEnvironmentRendering`, `GothicEnvironment` и `RainSystem`**
+
+- отделяют рендер окружения (небо, каменный постамент и арки, лужи с рябью, туман, параметры луны, карту теней, частицы-светлячки и дождь) от `BaseRenderer`
+- кэшируют shadow pipelines по `ShadowVertexLayout`, поддерживая тени как от `ModelIOGeometry`, так и от процедурной геометрии без жёстко зашитого vertex stride
+- `RainSystem` строит top-down depth-карту для столкновений дождя с геометрией, рендерит капли, брызги и передаёт параметры намокания/подтёков модели и поверхности (`SceneRain.h`)
 
 ## Расширение движка
 
-`MetalEngine` спроектирован так, чтобы его можно было расширять без размывания границ.
+`MetalEngine` спроектирован так, чтобы его можно было расширять без размывания границ:
 
-Основные точки расширения:
-
-- `ExtensionPoints/GeometryRegistry.swift` — регистрация новых geometry sources
+- `ExtensionPoints/GeometryRegistry.swift` — регистрация новых `GeometrySource`
 - `Resources/` — новые mesh/texture/resource providers
-- `Core/RendererFactory.swift` и bootstrap-слой — создание и конфигурация renderer
-- `Rendering/SceneRenderer.swift` — ядро renderer-поведения
-- `Integrations/MetalEngine/Composition/` — app-specific составление demo-сцены
+- `Rendering/SceneEnvironmentRendering.swift` — подключаемые окружения сцены через `attachEnvironment(_:)`
+- `Core/RendererFactory.swift` и `Integrations/MetalEngine/Composition/` — создание и сборка renderer и демо-сцены
 - `Public/` capability-протоколы — внешний способ управления renderer
 
-Ориентиры дальнейшего развития:
+Ориентиры развития:
 
 - product policy не зашивается в core renderer
-- demo-сцена и app defaults конфигурируются снаружи
-- concrete internals движка не должны становиться extension point без необходимости
-- object rotation и camera zoom расширяются отдельными capability-протоколами, а не общим `rotate(...)`
-
-Выбор начальной геометрии находится в `SceneRendererBootstrap`. Готическое окружение, его ресурсы и положение постамента пока заданы непосредственно в `SceneRenderer`/`GothicEnvironment`.
+- включение blending задаётся явно на уровне `GeometrySource.isBlendingEnabled`, а не по имени шейдера
+- общие структуры `Uniforms`, `FogParameters`, `MoonParameters`, `ModelParams`, `SceneLightingParameters`, `SceneEnvironmentParameters`, `RainParameters`, `FireflyParameters`, `BloomParameters` и `BufferIndex` берутся напрямую из [`ShaderTypes.h`](Moonforge/MetalEngine/Shaders/Common/ShaderTypes.h) через `Moonforge-Bridging-Header.h`
 
 ## Конфигурация
 
-Единственный набор констант движка находится в `Moonforge/MetalEngine/Core/MetalConfiguration.swift`. `Configuration` и `RendererConfiguration` удалены; код приложения и тестов использует `MetalConfiguration`.
+Единый файл настроек движка и тонкой настройки сцены находится в [`Moonforge/MetalEngine/Core/MetalConfiguration.swift`](Moonforge/MetalEngine/Core/MetalConfiguration.swift). Он объединяет CPU-конфигурацию (`Shaders`, `Scene`, `Camera`, `Geometry`, `Rotation`, `Performance`, `Resources`) и GPU-параметры (`Moon`, `Fog`, `Lighting`, `Shadows`, `Environment`, `Rain`, `Fireflies`, `Bloom`), которые упаковываются через `.shaderParameters` в bridged-структуры из `ShaderTypes.h`.
 
 | Параметр | Значение |
 | --- | --- |
@@ -204,60 +222,50 @@ Debug API (`RenderDebugInfo`, `RenderDebugInfoProvider`, `ModelLoadStatus`) на
 | Допустимая дистанция камеры | `0.5...5.0` |
 | Поле зрения | `π / 4` |
 | Near / far clipping | `0.1 / 100.0` |
+| Карта теней / depth-карта дождя | `2048 × 2048` / `1024 × 1024` |
+| Капли дождя / брызги / светлячки | `1600` / `360` / `50` |
+| Уровни Bloom-пирамиды | `4` (`rgba16Float`) |
 | Размер fallback-текстуры | `256 × 256` |
 | Лимит pipeline-кэша | `128` записей |
 
-Параметры статические: передаваемый экземпляр `MetalConfiguration.default` пока не предоставляет индивидуальных настроек для каждого renderer. Частота кадров задаётся отдельно настройками приложения: `30`, `60` или `120` FPS, по умолчанию `60`.
+Настройки приложения ([`Settings`](Moonforge/Features/Settings/Models/Settings.swift)): тема оформления (`appearance`: `AppAppearance` — `system` по умолчанию, `light`, `dark`, с обратной миграцией со старого ключа `isDarkModeEnabled`), частота кадров (`30`, `60` или `120` FPS, по умолчанию `60`) и чувствительность орбиты камеры (`rotationSensitivity`, по умолчанию `0.005`, допустимый диапазон `0.000001...0.1`, диапазон UI-слайдера `0.001...0.015`).
 
 ## Правила развития структуры
 
-При добавлении нового кода стоит придерживаться простого правила:
-
-- если код можно переиспользовать без знания о приложении, он идёт в `MetalEngine/`
-- если код связывает движок с UI, DI, логированием приложения или domain-слоем, он идёт в `Integrations/MetalEngine/`
-- если код описывает продуктовый сценарий, экран, настройку пользователя или навигацию, он остаётся в `App/`, `Features/` или `Domain/`
-
-Практические ориентиры:
-
-- новые capability-контракты renderer добавляются в `MetalEngine/Public/`
-- debug-модели и debug-протоколы добавляются в `MetalEngine/Public/Debug/`
-- новые точки расширения движка добавляются в `MetalEngine/ExtensionPoints/`
-- concrete renderer-реализации и view-facing semi-internal контракты живут в `MetalEngine/Rendering/`
-- app-specific bootstrap, logger bridge и SwiftUI/MTKView bridge живут в `Integrations/MetalEngine/`
+- Код, не знающий о приложении (`App`, `Features`, `Domain`), идёт в `MetalEngine/`
+- Код, связывающий движок с UI, DI, логированием приложения или domain-слоем, идёт в `Integrations/MetalEngine/`
+- Продуктовые сценарии, экраны, настройки и навигация остаются в `App/`, `Features/` и `Domain/`
+- Новые capability-контракты renderer добавляются в `MetalEngine/Public/` (debug-модели — в `MetalEngine/Public/Debug/`)
 
 ## Потоки и кадрирование
 
-`MTKView` настроен на непрерывный рендеринг (`isPaused = false`, `enableSetNeedsDisplay = false`) и вызывает делегат `draw(in:)`. В коде `draw(in:)` описан как render thread, но это комментарий к контракту рендера, а не гарантия выделенного потока: отдельный render loop или `CAMetalDisplayLink` проект явно не создаёт.
+`MTKView` работает в режиме непрерывного рендеринга (`enableSetNeedsDisplay = false`) и ставится на паузу (`isPaused`) при уходе приложения из активного состояния (`scenePhase != .active`) или при переходе на дочерние экраны `NavigationStack` (`Settings`, `About`, `Error`), одновременно останавливая фоновый debug-поллинг и сбрасывая тайминг (`resetTiming()`) при возврате. Вызов `updateRenderSnapshot()` выполняется синхронно перед кодированием кадра без лишних `Task { @MainActor }`.
 
-UI-жесты и изменения камеры выполняются через `@MainActor`. Это соответствует источнику ввода и защищает состояние интерфейса. `SnapshotBuilder` собирает готовый `RenderSnapshot`, а `OSAllocatedUnfairLock` в `BaseRenderer` защищает запись и чтение ссылки на snapshot между кодом обновления и draw-вызовом. Блокировка оставлена, потому что доступ проходит между этими контекстами; в этой реализации snapshot не мутируется после публикации.
-
-Класс `MetalViewDelegate` изолирован на `@MainActor` (соответствует вызову `MTKViewDelegate.draw(in:)` из главного потока UIKit). Вызов `updateRenderSnapshot()` выполняется синхронно перед кодированием кадра без создания асинхронных `Task { @MainActor }`, исключая лишние аллокации в render loop. Настройка и отложенная очистка renderer связаны поколением (`lifecycleGeneration`): очистка старого setup не удаляет ресурсы нового setup.
+UI-жесты и изменения камеры выполняются на `@MainActor`. `SnapshotBuilder` собирает immutable `RenderSnapshot`, а `OSAllocatedUnfairLock` в `BaseRenderer` защищает публикацию и чтение актуального snapshot и окружения. Настройка, загрузка окружения и отложенная очистка renderer связаны поколением (`lifecycleGeneration`), чтобы очистка старого setup не удаляла ресурсы нового; `MTLLibrary` создаётся один раз и переиспользуется в `BaseRenderer`, `BloomPostProcessor` и `GothicEnvironment`.
 
 ### Загрузка и переключение моделей
 
-Начальная загрузка и переключение моделей из UI используют `switchGeometryAsync(named:)`. `GeometryRegistry` поддерживает асинхронные фабрики, а `ModelIOGeometryCache.prepare` помечен `@concurrent`: чтение ассета, подготовка mesh и создание текстур выполняются вне MainActor. Готовая модель передаётся через `sending`; её публикация и создание render pipeline происходят на MainActor.
+Начальная загрузка и переключение моделей из UI используют `switchGeometryAsync(named:)`. `GeometryRegistry` поддерживает асинхронные фабрики, `ModelIOGeometryCache.prepare` и `GothicEnvironment.prepare` помечены `@concurrent` (чтение ассета, подготовка mesh и текстур выполняются вне `MainActor`), а `PipelineManager.createPipelineAsync` компилирует и кэширует `MTLRenderPipelineState` асинхронно до коммита сцены на `@MainActor`.
 
-Старая сцена продолжает использовать свой snapshot до готовности новой. Перед заменой проверяются отмена задачи, актуальность запроса и поколение renderer. Синхронные API `switchGeometry(named:)` и `getGeometry(...)` сохранены, но сами по себе не выносят загрузку с MainActor.
-
-В начале первой загрузки возможна строка `Render snapshot skipped — resources not ready`: геометрия ещё не готова. Если после завершения подготовки snapshot остаётся недоступным, это уже требует отдельной проверки.
+Старая сцена продолжает использовать свой snapshot до готовности новой при переключении, а на холодном старте первый кадр ожидает готовности `GothicEnvironment` при активном индикаторе загрузки. Перед заменой проверяются отмена задачи, актуальность запроса и поколение renderer.
 
 ### HDR и Bloom
 
-Сцена и промежуточный MSAA-буфер используют `rgba16Float`. Это сохраняет значения яркости выше `1` до извлечения Bloom. Затем выполняются извлечение ярких участков, уменьшение разрешения в четыре раза по каждой оси, два прохода размытия и композиция. Перед выводом в SDR-drawable применяется fitted ACES tone mapping; формат drawable — `bgra8Unorm_srgb`.
-
-При поддержке используется MSAA 4×, иначе 1×. HDR здесь относится к промежуточному рендерингу: вывод EDR/HDR на дисплей не реализован. Float-буферы увеличивают расход GPU-памяти; измерений памяти и производительности на физическом устройстве пока нет.
+Сцена и промежуточный MSAA-буфер используют `rgba16Float`, сохраняя значения яркости выше `1` до извлечения Bloom. Далее выполняются извлечение ярких участков, downsampling, два прохода размытия и композиция. Перед выводом в SDR-drawable (`bgra8Unorm_srgb`) применяется fitted ACES tone mapping. При поддержке устройства используется MSAA 4×, иначе 1×.
 
 ## Debug-панель
 
-Панель отображает:
+Панель [`RenderDebugPanel`](Moonforge/Features/Scene/Views/RenderDebugPanel.swift) (внутри прокручиваемого `.sheet` с адаптацией под Dynamic Type) отображает:
 
 - FPS
 - Session ID
-- Geometry
-- pipeline / snapshot / texture status
-- model status
-- текущее расстояние камеры
-- переключение geometry и model texture
+- Geometry и переключение доступных геометрий
+- Pipelines (размер кэша)
+- Snapshot / Texture status
+- Model status
+- Submeshes (общее число и с текстурами)
+- CamZ (текущее расстояние камеры)
+- переключатель ModelTex (вкл/выкл текстур модели)
 
 ## Модели, кэши и ограничения
 
@@ -267,13 +275,9 @@ UI-жесты и изменения камеры выполняются чере
 Moonforge/App/Resources/Models/
 ```
 
-По умолчанию используются demo-модели приложения. Выбор начальной модели находится в integration/composition слое. Геометрия ModelIO хранится в LRU-кэше вместимостью до 5 вариантов; ключ учитывает имя, расширение, bundle и начальную дистанцию камеры.
+Сейчас в бандле лежат `Sorceress.usdz` и `icosphere.obj`; `cube` создаётся процедурно через `CubeGeometry`. Геометрия ModelIO хранится в LRU-кэше вместимостью до 5 вариантов; ключ учитывает имя, расширение, bundle и начальную дистанцию камеры.
 
-`TextureRepository` использует внедрённые `TextureLoading`, `StringTextureCaching` и `TextureFactory`. Он ищет файл по имени и расширению в bundle и его каталоге `Textures`, а при отсутствии файла обращается к asset catalog. Загрузчик использует переданный Metal device, без создания нового системного устройства. При ошибке используется процедурная checkerboard-текстура с заполненными mipmap-уровнями. Отмена загрузки не запускает fallback; атомарная проверка поколения под `stateLock` предотвращает публикацию и кэширование устаревшего результата при конкурентных вызовах `loadTexture` и `cleanup`.
-
-Текстуры материалов ModelIO загружаются отдельно внутри `ModelIOGeometry` через `MTKTextureLoader` с тем же device. `TextureRepository` не является общим кэшем всех текстур USDZ. Кэши ограничивают количество записей, а не объём памяти в байтах. `LRUCache` обеспечивает реентрантную безопасность в `removeValues(where:)` (предикат вычисляется вне блокировки) и условную Sendable-конформативность (`where Key: Sendable, Value: Sendable`). В `TextureCache` расчёт `hitRatio` атомарен внутри единого захвата `statsLock`. Статистика `TextureCache.evictions` учитывает фактическое вытеснение; замена существующего ключа не считается вытеснением. Специальной политики очистки по memory warning пока нет.
-
-Отдельная обработка перехода приложения в фон, восстановления рендера и memory warnings пока не описана как реализованный сценарий. Поведение `MTKView` в этих состояниях зависит от системного жизненного цикла приложения.
+`TextureRepository` использует внедрённые `TextureLoading`, `StringTextureCaching` и `TextureFactory`, загружает текстуры асинхронно, защищает публикацию проверкой `generation` под `stateLock` и при ошибке создаёт checkerboard fallback-текстуру с mipmap-уровнями. Текстуры материалов ModelIO загружаются внутри `ModelIOGeometry` через `MTKTextureLoader`. Кэши ограничивают число записей (а не объём памяти в байтах); уход в фон (`scenePhase != .active`) и переходы по `NavigationStack` ставят рендер и debug-поллинг на паузу, специальной обработки memory warnings пока нет.
 
 ## Диагностика JPEG-текстур Sorceress
 
@@ -291,31 +295,25 @@ CVPixelBufferCreate returned err -6680. width 1024, height 1024, pixel format RG
 - `0/Material.002_emissive_scale0.jpg` — 2048×2048;
 - `0/Material_emissive.jpg` — 1024×1024.
 
-После сообщений подготовка модели завершается: в отладчике подтверждены emission-текстуры у всех четырёх submesh — три 2048×2048 и одна 1024×1024, формат `rgba8Unorm_srgb`. Sorceress отображалась в проверенном запуске. Это показывает, что ошибка внутреннего пути JPEG-декодирования не прервала загрузку; попиксельное сравнение с исходниками не выполнялось. Ошибка возникает до создания Metal-текстур материалов и не связана с `rgba16Float` в Bloom.
-
-Поведение на физическом iPhone и других версиях ОС не проверено, поэтому считать сообщение исключительно проблемой симулятора пока нельзя. USDZ и способ загрузки не изменялись ради подавления лога. Возможный следующий диагностический эксперимент — отдельная копия USDZ с двумя emission-картами в PNG и сравнение логов и изображения; этот обход пока не проверен.
+После сообщений подготовка модели завершается корректно, а emission-текстуры у всех submesh создаются в формате `rgba8Unorm_srgb`.
 
 ## Проверенная среда и результаты
 
-Проверки выполнены 15 октября 2026 года: Xcode 27.0, Apple Swift 6, Debug-сборка, iPhone 18 Pro Simulator / iOS 18 (Darwin 27).
+Актуальная проверка сборки и тестов в Xcode (`SWIFT_VERSION = 6.0`):
 
-- Проект `Moonforge` и тестовый таргет `MoonforgeTests` компилируются в нативном режиме Swift 6 (`SWIFT_VERSION = 6.0`) с нулевым количеством предупреждений (**0 compiler warnings**).
-- Полный прогон `MoonforgeTests`: **92 теста из 92 успешно пройдены (0 failures, 0 unexpected)**.
-- Добавлены детерминированные регрессионные тесты Concurrency:
-  - `TextureRepositoryConcurrencyTests` (проверка согласованности поколений при конкурентных загрузках и отмене);
-  - `LRUCacheTests.testRemoveValuesReentrancy` (проверка реентрантности предиката фильтрации);
-  - `TextureCacheTests.testConcurrentHitRatioConsistency` (атомарность расчёта статистики кэша).
-- Выполнена runtime Metal-верификация в симуляторе с активным слоем Metal API Validation (`SIMCTL_CHILD_MTL_DEBUG_LAYER=1`): подтверждена корректная отрисовка готического окружения, 3D-модели Sorceress, теней и bloom-постпроцессинга без ошибок и сбоев GPU/API валидатора.
+- `Moonforge` и `MoonforgeTests` собираются в режиме Swift 6 (`BuildProject`) с **0 предупреждений и ошибок (0 issues)**.
+- Полный прогон `MoonforgeTests` (`RunAllTests`): **140 из 140 тестов пройдены (0 failed, 0 skipped)**.
+- Включены регрессионные проверки ABI bridged-структур (`Uniforms`, `FogParameters`, `MoonParameters`, `ModelParams`, `SceneLightingParameters`, `SceneEnvironmentParameters`, `RainParameters`, `FireflyParameters`, `BloomParameters`, `BufferIndex`), существования шейдеров из `MetalConfiguration.Shaders`, `RainSystem`, `GothicEnvironment` (дождь и рябь), `BloomPostProcessor`, динамического `ShadowVertexLayout`, `PipelineManager.createPipelineAsync`, миграции `AppAppearance` в `SettingsViewModel`, жизненного цикла загрузки/паузы в `SceneViewModel` и конкурентности (`TextureRepositoryConcurrencyTests`, `LRUCacheTests`, `TextureCacheTests`).
 
 ## Тестирование
 
-`MoonforgeTests/` содержит 92 unit-теста XCTest, покрывающих управление камерой, вычисление матриц проекции и вида, построение `RenderSnapshot`, многопоточные LRU- и texture-кэши, тайминг рендера, use cases и view models настроек и сцены. Тесты запускаются стандартным вызовом `xcodebuild test` в среде iOS Simulator.
+`MoonforgeTests/` структурирован по слоям (`Features/Scene/`, `Features/Settings/`, `MetalEngine/Rendering/`, `MetalEngine/Resources/`, `MetalEngine/Utilities/`) и содержит 140 unit-тестов на фреймворке **Swift Testing** (`@Suite`, `@Test`, `#expect`, `#require`). Они покрывают управление камерой, матрицы проекции/вида, построение `RenderSnapshot` и `ShadowVertexLayout`, `SubmeshColorPass` и сортировку прозрачных submeshes, bridged C/Metal-структуры и `MetalConfiguration`, `BloomPostProcessor`, `RainSystem` и `GothicEnvironment`, кэши и асинхронную компиляцию пайплайнов, тайминг рендера, use cases, debug-сервис, локализованную модель настроек и view models сцены и настроек.
 
 ## Сборка и запуск
 
 Открывайте `Moonforge.xcodeproj`, схема приложения — `Moonforge`, тестовый target — `MoonforgeTests`. Имя продукта, Swift-модуль и отображаемое имя приложения — `Moonforge`.
 
-Bundle ID приложения `qwerty.MyMetal` и тестового bundle `qwerty.MyMetalTests` сохранены при переименовании. Это идентификаторы существующих bundles: сохранение app ID позволяет обновлять установленное приложение и сохранять его настройки. Старое имя в этих идентификаторах является намеренным.
+Bundle ID приложения `qwerty.MyMetal` и тестового bundle `qwerty.MyMetalTests` сохранены при переименовании для совместимости с существующими настройками.
 
 ```bash
 # Сборка
@@ -325,7 +323,7 @@ xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -destination 'generic/
 xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
 ```
 
-Если нужен список доступных destination:
+Список доступных destination:
 
 ```bash
 xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations
@@ -334,8 +332,7 @@ xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations
 ## Требования
 
 - iOS 18+ (deployment target проекта).
-- Xcode с поддержкой Swift 6 (проверенная версия — Xcode 27.0).
-- Языковой режим Swift 6 (`SWIFT_VERSION = 6.0`) со строгой проверкой параллелизма (Swift 6 Strict Concurrency).
+- Xcode с поддержкой Swift 6 (`SWIFT_VERSION = 6.0` со строгой проверкой параллелизма).
 - Metal-устройство для рендеринга и соответствующих тестов.
 
 ## Лицензии

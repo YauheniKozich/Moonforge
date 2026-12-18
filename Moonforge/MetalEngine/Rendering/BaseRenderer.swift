@@ -12,54 +12,6 @@ import os
 
 // MARK: - Base Renderer
 
-enum SubmeshColorPass: Equatable {
-    case opaqueOnly
-    case transparentOnly
-    case both
-    case neither
-
-    static func classify(alpha: Float, hasActiveBaseColorTexture: Bool) -> Self {
-        guard !hasActiveBaseColorTexture, alpha.isFinite else { return .both }
-        if alpha >= 1 { return .opaqueOnly }
-        if alpha >= 0.01 { return .transparentOnly }
-        return .neither
-    }
-
-    var drawsOpaque: Bool {
-        self == .opaqueOnly || self == .both
-    }
-
-    var drawsTransparent: Bool {
-        self == .transparentOnly || self == .both
-    }
-}
-
-struct TransparentSubmeshSortKey: Equatable {
-    let index: Int
-    let depth: Float
-}
-
-enum TransparentSubmeshSorter {
-    static func sortedKeys<Item>(
-        for items: [Item],
-        shouldInclude: (Item) -> Bool,
-        depth: (Item) -> Float
-    ) -> [TransparentSubmeshSortKey] {
-        var keys: [TransparentSubmeshSortKey] = []
-        for (index, item) in items.enumerated() where shouldInclude(item) {
-            keys.append(TransparentSubmeshSortKey(index: index, depth: depth(item)))
-        }
-        sort(&keys)
-        return keys
-    }
-
-    static func sort(_ keys: inout [TransparentSubmeshSortKey]) {
-        keys.sort { lhs, rhs in
-            lhs.depth == rhs.depth ? lhs.index < rhs.index : lhs.depth < rhs.depth
-        }
-    }
-}
-
 /// Base renderer with common Metal infrastructure.
 ///
 /// Thread safety model:
@@ -68,10 +20,11 @@ enum TransparentSubmeshSorter {
 /// - snapshotLock: protects snapshot between Main thread (writer) and render thread (reader)
 ///
 /// Architecture:
-/// - Delegates rendering logic to components: CameraComponent, RenderTimingComponent, SnapshotBuilder
+/// - Delegates rendering logic to components: CameraComponent, RenderTimingComponent, SnapshotBuilder, GeometryDrawEncoder
+/// - Composes scene environment passes through `SceneEnvironmentRendering`
 /// - Uses double-buffering: Main thread mutates state, render thread reads immutable snapshots
 @MainActor
-class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
+class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     weak var delegate: MetalRendererDelegate?
 
@@ -86,6 +39,7 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
     private let pipelineManager: PipelineManager
     private let textureRepository: TextureRepository
     private nonisolated let bloomLock = OSAllocatedUnfairLock<BloomPostProcessor?>(initialState: nil)
+    private nonisolated let environmentLock = OSAllocatedUnfairLock<(any SceneEnvironmentRendering)?>(initialState: nil)
     private let cameraComponent: CameraComponent
     private let rotationStateManager: RotationStateManager
     private nonisolated let timingComponent: RenderTimingComponent
@@ -94,7 +48,7 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
 
     // MARK: - State (@MainActor — compiler protects without locks)
 
-    private var shaderLibrary: MTLLibrary?
+    private(set) var shaderLibrary: MTLLibrary?
     private weak var metalView: MTKView?
     private var colorPixelFormat: MTLPixelFormat?
     private var depthPixelFormat: MTLPixelFormat?
@@ -103,15 +57,19 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
     private var modelLoadStatus: ModelLoadStatus = .notApplicable
     private var modelTextureEnabled: Bool = true
     private var renderedZoom: (logDistance: Float, time: CFTimeInterval)?
-    private var isCleaned = false
+    private var needsSnapshotRebuild = true
+    private var isZoomAnimating = false
+    private var lastSnapshotDrawableSize: CGSize = .zero
+    private(set) var isCleaned = false
+    private(set) var isGeometryLoading = false
+    private var lastReportedLoadingState = false
+    var isSceneLoading: Bool { isGeometryLoading }
     // A queued cleanup belongs only to the setup generation that requested it.
     private nonisolated let lifecycleGeneration = OSAllocatedUnfairLock<UInt64>(initialState: 0)
+    nonisolated var currentLifecycleGeneration: UInt64 {
+        lifecycleGeneration.withLock { $0 }
+    }
     private let sessionId: String = UUID().uuidString
-
-    // MARK: - FPS Throttle
-
-    private var lastFPSUpdateTime: CFTimeInterval = 0
-    private let fpsUpdateInterval: CFTimeInterval = 1.0
 
     // MARK: - Sampler
 
@@ -173,7 +131,8 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         )
         self.rotationStateManager = RotationStateManager()
         self.timingComponent = RenderTimingComponent(
-            targetFrameTime: MetalConfiguration.Performance.targetFrameTime
+            targetFrameTime: MetalConfiguration.Performance.targetFrameTime,
+            fpsUpdateInterval: MetalConfiguration.Performance.fpsUpdateInterval
         )
 
         logger.log("BaseRenderer initialized [sessionId=\(sessionId)]", level: .info)
@@ -205,18 +164,26 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
     func setup(metalView: MTKView) throws {
         lifecycleGeneration.withLock { $0 &+= 1 }
         isCleaned = false
+        isGeometryLoading = false
+        lastReportedLoadingState = false
         geometryLoadTask?.cancel()
+        geometryLoadTask = nil
         textureLoadTask?.cancel()
+        textureLoadTask = nil
         timingComponent.reset()
-        lastFPSUpdateTime = 0
+        needsSnapshotRebuild = true
+        isZoomAnimating = false
+        lastSnapshotDrawableSize = .zero
         logger.log("Starting setup [sessionId=\(sessionId)]", level: .info)
         self.metalView = metalView
         colorPixelFormat = BloomPostProcessor.scenePixelFormat
         depthPixelFormat = metalView.depthStencilPixelFormat
         updateDrawableSize(metalView.drawableSize)
 
+        let library: MTLLibrary
         do {
-            shaderLibrary = try device.makeDefaultLibrary(bundle: .main)
+            library = try device.makeDefaultLibrary(bundle: .main)
+            shaderLibrary = library
         } catch {
             logger.log("Shader library creation failed: \(error.localizedDescription)", level: .error)
             throw MetalError.libraryCreationFailed
@@ -224,12 +191,21 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
 
         guard transparentDepthStencil != nil else { throw MetalError.bufferCreationFailed }
         createSampler()
-        let bloom = try BloomPostProcessor(device: device, format: metalView.colorPixelFormat)
+        let bloom = try BloomPostProcessor(device: device, library: library, format: metalView.colorPixelFormat)
         bloomLock.withLock { $0 = bloom }
 
-        textureLoadTask = Task { [weak self] in
-            guard let self else { return }
-            _ = await self.textureRepository.loadTexture()
+        let textureName = MetalConfiguration.Resources.textureName
+        let textureExtension = MetalConfiguration.Resources.textureExtension
+        let hasDefaultTexture = Bundle.main.url(forResource: textureName, withExtension: textureExtension) != nil
+            || Bundle.main.url(forResource: textureName, withExtension: textureExtension, subdirectory: "Textures") != nil
+        if hasDefaultTexture {
+            textureLoadTask = Task { [weak self] in
+                guard let self else { return }
+                _ = await self.textureRepository.loadTexture()
+                guard !Task.isCancelled else { return }
+                self.needsSnapshotRebuild = true
+                self.refreshSnapshotIfPossible()
+            }
         }
 
         logger.log("BaseRenderer setup complete [sessionId=\(sessionId)]", level: .info)
@@ -255,7 +231,8 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
                 vertexFunction: vertex, fragmentFunction: fragment,
                 vertexDescriptor: geometry.vertexDescriptor,
                 colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
-                sampleCount: metalView?.sampleCount ?? 1
+                sampleCount: metalView?.sampleCount ?? 1,
+                isBlendingEnabled: geometry.isBlendingEnabled
             )
             guard let depth = pipelineManager.depthStencilState(for: depthPixelFormat) else {
                 throw MetalError.pipelineCreationFailed("Depth stencil state could not be created")
@@ -268,6 +245,8 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
             currentGeometryKey = nil
             cameraComponent.reset(distance: geometry.preferredCameraDistance)
             renderedZoom = nil
+            isZoomAnimating = false
+            needsSnapshotRebuild = true
             modelLoadStatus = (geometry as? ModelIOGeometry)?.loadStatus ?? .notApplicable
             refreshSnapshotIfPossible()
         } catch {
@@ -307,13 +286,33 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         let generation = lifecycleGeneration.withLock { $0 }
         geometrySwitchError = nil
         modelLoadStatus = .loading
+        isGeometryLoading = true
+        notifyLoadingStateChanged()
         let geometry: GeometrySource
         do {
             geometry = try await geometryRegistry.makeAsync(name, device: device)
             try Task.checkCancellation()
+            if let library = shaderLibrary,
+               let colorPixelFormat,
+               let depthPixelFormat,
+               let vertex = library.makeFunction(name: geometry.shaderNames.vertex),
+               let fragment = library.makeFunction(name: geometry.shaderNames.fragment) {
+                _ = try await pipelineManager.createPipelineAsync(
+                    vertexFunction: vertex,
+                    fragmentFunction: fragment,
+                    vertexDescriptor: geometry.vertexDescriptor,
+                    colorPixelFormat: colorPixelFormat,
+                    depthStencilPixelFormat: depthPixelFormat,
+                    sampleCount: metalView?.sampleCount ?? 1,
+                    isBlendingEnabled: geometry.isBlendingEnabled
+                )
+                try Task.checkCancellation()
+            }
         } catch {
             guard requestID == geometryRequestID, !isCleaned,
                   lifecycleGeneration.withLock({ $0 }) == generation else { throw CancellationError() }
+            isGeometryLoading = false
+            notifyLoadingStateChanged()
             if error is CancellationError {
                 modelLoadStatus = (renderState.currentGeometry as? ModelIOGeometry)?.loadStatus ?? .notApplicable
             } else {
@@ -323,9 +322,20 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         }
         guard requestID == geometryRequestID, !isCleaned,
               lifecycleGeneration.withLock({ $0 }) == generation else { throw CancellationError() }
+        isGeometryLoading = false
         switchGeometry(to: geometry)
+        notifyLoadingStateChanged()
         if let error = geometrySwitchError { throw error }
         currentGeometryKey = name
+    }
+
+    func didCleanup() {}
+
+    func notifyLoadingStateChanged() {
+        let isLoading = isSceneLoading
+        guard lastReportedLoadingState != isLoading else { return }
+        lastReportedLoadingState = isLoading
+        delegate?.renderer(self, didChangeLoadingState: isLoading)
     }
 
     private func reportGeometryFailure(_ error: Error) {
@@ -337,6 +347,7 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
 
     func setMinimumCameraHeight(_ height: Float) {
         cameraComponent.setMinimumHeight(height)
+        needsSnapshotRebuild = true
         if metalView != nil { refreshSnapshotIfPossible() }
     }
 
@@ -352,26 +363,35 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
 
     func orbit(deltaX: Float, deltaY: Float) {
         cameraComponent.orbit(deltaX: deltaX, deltaY: deltaY)
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 
     func pan(deltaX: Float, deltaY: Float) {
         cameraComponent.pan(deltaX: deltaX, deltaY: deltaY)
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 
     func applyPinch(scale: Float) {
         cameraComponent.applyPinch(scale: scale)
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 
     func resetCamera() {
         cameraComponent.reset(distance: renderState.currentGeometry?.preferredCameraDistance)
         renderedZoom = nil
+        isZoomAnimating = false
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 
     // MARK: - Draw
+
+    nonisolated func attachEnvironment(_ environment: (any SceneEnvironmentRendering)?) {
+        environmentLock.withLock { $0 = environment }
+    }
 
     nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
         guard let snapshot = snapshotLock.withLock({ $0 }) else { return }
@@ -383,24 +403,31 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         }
         guard let bloomContext else { return }
 
+        let environment = environmentLock.withLock { $0 }
+
         // Fix: clearDepth BEFORE encoder creation
         renderPassDescriptor.depthAttachment?.clearDepth = 1.0
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return }
-        renderShadows(using: cmdBuffer, snapshot: snapshot)
+        environment?.encodeShadows(using: cmdBuffer, snapshot: snapshot)
         let scenePass = bloomContext.0.scenePass(frame: bloomContext.1, original: renderPassDescriptor)
         guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
             cmdBuffer.commit()
             return
         }
 
+        let sceneTime = Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1024))
         encoder.label = "RenderEncoder"
         encoder.pushDebugGroup("Draw")
-        encodeEnvironmentParameters(to: encoder, viewMatrix: snapshot.uniforms.viewMatrix)
-        renderSpecifics(using: encoder, snapshot: snapshot)
+        if let environment {
+            environment.encodeSharedParameters(to: encoder, viewMatrix: snapshot.uniforms.viewMatrix, time: sceneTime)
+            environment.drawBackground(using: encoder, uniforms: snapshot.uniforms)
+        } else {
+            encodeDefaultParameters(to: encoder)
+        }
         encoder.setRenderPipelineState(snapshot.pipeline)
         encoder.setDepthStencilState(snapshot.depthStencil)
-        encoder.setVertexBuffer(snapshot.vertexBuffer, offset: snapshot.vertexBufferOffset, index: BufferIndex.vertices.rawValue)
+        encoder.setVertexBuffer(snapshot.vertexBuffer, offset: snapshot.vertexBufferOffset, index: BufferIndex.vertices)
 
         if let sampler = snapshot.sampler {
             encoder.setFragmentSamplerState(sampler, index: 0)
@@ -410,166 +437,59 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
         encoder.setVertexBytes(
             &uniforms,
             length: MemoryLayout<Uniforms>.stride,
-            index: BufferIndex.uniforms.rawValue
+            index: BufferIndex.uniforms
         )
 
-        if !snapshot.submeshes.isEmpty {
-            drawSubmeshes(to: encoder, submeshes: snapshot.submeshes, uniforms: uniforms)
-        } else {
-            drawProceduralGeometry(to: encoder, snapshot: snapshot)
-        }
+        GeometryDrawEncoder.draw(
+            snapshot: snapshot,
+            to: encoder,
+            transparentDepthStencil: transparentDepthStencil
+        )
 
-        let sceneTime = Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1024))
-        renderOverlays(using: encoder, snapshot: snapshot, time: sceneTime)
+        environment?.drawOverlays(using: encoder, uniforms: snapshot.uniforms, time: sceneTime)
         encoder.popDebugGroup()
         encoder.endEncoding()
         bloomContext.0.encode(frame: bloomContext.1, original: renderPassDescriptor, commandBuffer: cmdBuffer)
         cmdBuffer.present(drawable)
         cmdBuffer.commit()
         // Count submitted frames, independently of input-driven snapshot updates.
-        _ = timingComponent.update()
-
-        Task { @MainActor [weak self] in
-            self?.updateFPS()
+        let (_, updatedFPS) = timingComponent.updateFrame()
+        if let updatedFPS {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.delegate?.renderer(self, didUpdateFPS: updatedFPS)
+            }
         }
     }
 
-    private nonisolated func encodeEnvironmentParameters(
-        to encoder: MTLRenderCommandEncoder,
-        viewMatrix: simd_float4x4
-    ) {
+    private nonisolated func encodeDefaultParameters(to encoder: MTLRenderCommandEncoder) {
         var noShadowTransform = matrix_identity_float4x4
         encoder.setFragmentBytes(&noShadowTransform, length: MemoryLayout<simd_float4x4>.stride, index: 4)
-        var sceneTime = Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1024))
+        var sceneTime: Float = 0
         encoder.setFragmentBytes(&sceneTime, length: MemoryLayout<Float>.stride, index: 5)
-        var fog = FogParameters(
-            colorDensity: SIMD4<Float>(MetalConfiguration.Fog.color, MetalConfiguration.Fog.density),
-            height: SIMD4<Float>(MetalConfiguration.Fog.baseHeight, MetalConfiguration.Fog.heightFalloff,
-                                 MetalConfiguration.Fog.skyDistance, 0),
-            cameraPosition: simd_inverse(viewMatrix).columns.3
-        )
-        encoder.setFragmentBytes(&fog, length: MemoryLayout<FogParameters>.stride, index: 6)
-        var moon = MoonParameters(
-            panoramaMapping: MetalConfiguration.Moon.panoramaMapping,
-            direction: SIMD4<Float>(MetalConfiguration.Moon.direction, MetalConfiguration.Moon.angularRadius),
-            textureRegion: MetalConfiguration.Moon.textureRegion
-        )
-        encoder.setFragmentBytes(&moon, length: MemoryLayout<MoonParameters>.stride, index: 7)
-    }
-
-    private nonisolated func drawSubmeshes(
-        to encoder: MTLRenderCommandEncoder,
-        submeshes: [SubmeshSnapshot],
-        uniforms: Uniforms
-    ) {
-        func drawSubmesh(_ submesh: SubmeshSnapshot, alphaPass: UInt32) {
-            encoder.setVertexBuffer(submesh.vertexBuffer, offset: submesh.vertexBufferOffset, index: BufferIndex.vertices.rawValue)
-
-            var modelParams = ModelParams(
-                useBaseColorTexture: submesh.useBaseColorTexture ? 1 : 0,
-                useNormalTexture: submesh.normalTexture != nil ? 1 : 0,
-                useRoughnessTexture: submesh.roughnessTexture != nil ? 1 : 0,
-                useMetallicTexture: submesh.metallicTexture != nil ? 1 : 0,
-                useEmissiveTexture: submesh.emissiveTexture != nil ? 1 : 0,
-                alphaPass: alphaPass, padding1: 0, padding2: 0,
-                baseColorFactor: submesh.baseColor,
-                emissiveFactor: submesh.emissiveColor,
-                roughnessFactor: submesh.roughness,
-                metallicFactor: submesh.metallic,
-                padding3: .zero
-            )
-            encoder.setFragmentBytes(
-                &modelParams,
-                length: MemoryLayout<ModelParams>.stride,
-                index: BufferIndex.modelParams.rawValue
-            )
-            encoder.setFragmentTexture(submesh.baseColorTexture, index: 0)
-            encoder.setFragmentTexture(submesh.normalTexture, index: 1)
-            encoder.setFragmentTexture(submesh.roughnessTexture, index: 2)
-            encoder.setFragmentTexture(submesh.metallicTexture, index: 3)
-            encoder.setFragmentTexture(submesh.emissiveTexture, index: 4)
-            encoder.drawIndexedPrimitives(
-                type: submesh.primitiveType,
-                indexCount: submesh.indexCount,
-                indexType: submesh.indexType,
-                indexBuffer: submesh.indexBuffer,
-                indexBufferOffset: submesh.indexBufferOffset
-            )
-        }
-
-        for submesh in submeshes {
-            let hasActiveBaseColorTexture = submesh.useBaseColorTexture
-                && (submesh.baseColorTexture?.width ?? 0) > 0
-            let colorPass = SubmeshColorPass.classify(
-                alpha: submesh.baseColor.w,
-                hasActiveBaseColorTexture: hasActiveBaseColorTexture
-            )
-            if colorPass.drawsOpaque {
-                drawSubmesh(submesh, alphaPass: 1)
-            }
-        }
-        encoder.setDepthStencilState(transparentDepthStencil)
-        let modelView = uniforms.viewMatrix * uniforms.modelMatrix
-        let transparentSubmeshes = TransparentSubmeshSorter.sortedKeys(
-            for: submeshes,
-            shouldInclude: { submesh in
-                let hasActiveBaseColorTexture = submesh.useBaseColorTexture
-                    && (submesh.baseColorTexture?.width ?? 0) > 0
-                return SubmeshColorPass.classify(
-                    alpha: submesh.baseColor.w,
-                    hasActiveBaseColorTexture: hasActiveBaseColorTexture
-                ).drawsTransparent
-            },
-            depth: { submesh in
-                (modelView * SIMD4<Float>(submesh.sortCenter, 1)).z
-            }
-        )
-        for entry in transparentSubmeshes {
-            let submesh = submeshes[entry.index]
-            drawSubmesh(submesh, alphaPass: 2)
-        }
-    }
-
-    private nonisolated func drawProceduralGeometry(
-        to encoder: MTLRenderCommandEncoder,
-        snapshot: RenderSnapshot
-    ) {
-        if let texture = snapshot.texture {
-            encoder.setFragmentTexture(texture, index: 0)
-        }
-
-        var modelParams = ModelParams(
-            useBaseColorTexture: snapshot.useTexture ? 1 : 0,
-            useNormalTexture: 0, useRoughnessTexture: 0,
-            useMetallicTexture: 0, useEmissiveTexture: 0,
-            alphaPass: 0, padding1: 0, padding2: 0,
-            baseColorFactor: SIMD4<Float>(1, 1, 1, 1),
-            emissiveFactor: .zero,
-            roughnessFactor: 1.0, metallicFactor: 0.0,
-            padding3: .zero
-        )
-        encoder.setFragmentBytes(
-            &modelParams,
-            length: MemoryLayout<ModelParams>.stride,
-            index: BufferIndex.modelParams.rawValue
-        )
-        encoder.drawIndexedPrimitives(
-            type: snapshot.primitiveType,
-            indexCount: snapshot.indexCount,
-            indexType: snapshot.indexType,
-            indexBuffer: snapshot.indexBuffer,
-            indexBufferOffset: snapshot.indexBufferOffset
-        )
+        var disabledFog = FogParameters()
+        encoder.setFragmentBytes(&disabledFog, length: MemoryLayout<FogParameters>.stride, index: 6)
+        var defaultMoon = MoonParameters()
+        encoder.setFragmentBytes(&defaultMoon, length: MemoryLayout<MoonParameters>.stride, index: 7)
+        encoder.setFragmentBytes(&noShadowTransform, length: MemoryLayout<simd_float4x4>.stride, index: 8)
+        var defaultLighting = MetalConfiguration.Lighting.shaderParameters
+        encoder.setFragmentBytes(&defaultLighting, length: MemoryLayout<SceneLightingParameters>.stride, index: 9)
+        var defaultEnv = MetalConfiguration.Environment.shaderParameters
+        encoder.setFragmentBytes(&defaultEnv, length: MemoryLayout<SceneEnvironmentParameters>.stride, index: 10)
     }
 
     // MARK: - Cleanup
 
     nonisolated func cleanup() {
+        environmentLock.withLock { $0 = nil }
         let generation = lifecycleGeneration.withLock { $0 }
         Task { @MainActor [weak self] in
             guard let self, !isCleaned,
                   lifecycleGeneration.withLock({ $0 }) == generation else { return }
             isCleaned = true
+            isGeometryLoading = false
+            didCleanup()
+            notifyLoadingStateChanged()
 
             logger.log("Renderer cleanup [sessionId=\(sessionId)]", level: .info)
 
@@ -593,14 +513,22 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
     // MARK: - Snapshot
 
     func updateRenderSnapshot(for view: MTKView) {
-        buildSnapshot(for: view)
+        let currentDrawableSize = drawableSizeLock.withLock { $0 }
+        guard needsSnapshotRebuild || isZoomAnimating || currentDrawableSize != lastSnapshotDrawableSize else {
+            return
+        }
+        buildSnapshot(for: view, drawableSize: currentDrawableSize)
+    }
+
+    func resetTiming() {
+        timingComponent.reset()
     }
 
     nonisolated func updateDrawableSize(_ size: CGSize) {
         drawableSizeLock.withLock { $0 = size }
     }
 
-    private func buildSnapshot(for view: MTKView) {
+    private func buildSnapshot(for view: MTKView, drawableSize: CGSize) {
         guard
             let geometry = renderState.currentGeometry,
             let pipeline = renderState.currentPipeline,
@@ -619,18 +547,23 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
             depthStencil: depthStencil,
             rotation: rotationStateManager.getSnapshot(),
             cameraState: smoothedCameraState(at: CACurrentMediaTime()),
-            drawableSize: drawableSizeLock.withLock { $0 },
+            drawableSize: drawableSize,
             sampler: samplerState,
             modelTextureEnabled: modelTextureEnabled,
             texture: textureRepository.texture
         )
 
         snapshotLock.withLock { $0 = snapshot }
+        needsSnapshotRebuild = false
+        lastSnapshotDrawableSize = drawableSize
     }
 
     private func smoothedCameraState(at time: CFTimeInterval) -> CameraState {
         var camera = cameraComponent.getStateSnapshot()
-        guard camera.distance.isFinite, camera.distance > 0 else { return camera }
+        guard camera.distance.isFinite, camera.distance > 0 else {
+            isZoomAnimating = false
+            return camera
+        }
         let target = log(camera.distance)
         if let previous = renderedZoom {
             // Exponential easing in log space keeps proportional zoom speed
@@ -638,20 +571,19 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
             let elapsed = max(0, time - previous.time)
             let weight = Float(1 - exp(-elapsed / 0.08))
             let distance = previous.logDistance + (target - previous.logDistance) * weight
-            let settled = abs(target - distance) < 0.0001 ? target : distance
+            let isSettled = abs(target - distance) < 0.0001
+            let settled = isSettled ? target : distance
             renderedZoom = (settled, time)
+            isZoomAnimating = !isSettled
             camera.distance = exp(settled)
         } else {
             renderedZoom = (target, time)
+            isZoomAnimating = false
         }
         return camera
     }
 
-    // MARK: - Subclass hooks
-
-    nonisolated func renderSpecifics(using encoder: MTLRenderCommandEncoder, snapshot: RenderSnapshot) {}
-    nonisolated func renderShadows(using commandBuffer: MTLCommandBuffer, snapshot: RenderSnapshot) {}
-    nonisolated func renderOverlays(using encoder: MTLRenderCommandEncoder, snapshot: RenderSnapshot, time: Float) {}
+    // MARK: - Helpers
 
     func logMessage(_ message: String, level: MetalLogLevel) {
         logger.log(message, level: level)
@@ -670,34 +602,12 @@ class BaseRenderer: MetalRenderer, MetalRenderable, MetalViewRendering {
 
     // MARK: - Private
 
-    private func updateFPS() {
-        let fps = timingComponent.currentFPS
-        guard fps > 0 else { return }
-
-        let currentTime = CACurrentMediaTime()
-        guard currentTime - lastFPSUpdateTime >= fpsUpdateInterval else { return }
-        lastFPSUpdateTime = currentTime
-
-        // Already on @MainActor — direct call without Task
-        delegate?.renderer(self, didUpdateFPS: fps)
-    }
-
     private func refreshSnapshotIfPossible() {
         guard let metalView else {
             logger.log("Cannot refresh snapshot — metalView is nil", level: .warning)
             return
         }
         updateRenderSnapshot(for: metalView)
-    }
-
-    func resetRotation() {
-        cameraComponent.reset(distance: renderState.currentGeometry?.preferredCameraDistance)
-        renderedZoom = nil
-    }
-
-    @available(*, deprecated, renamed: "rotateObject(deltaX:deltaY:)")
-    func rotate(x: Float, y: Float) {
-        rotateObject(deltaX: x, deltaY: y)
     }
 }
 
@@ -740,7 +650,12 @@ extension BaseRenderer: GeometrySwitching {
 // MARK: - Model Texture Switching
 
 extension BaseRenderer: ModelTextureSwitching {
-    func setModelTextureEnabled(_ enabled: Bool) { modelTextureEnabled = enabled }
+    func setModelTextureEnabled(_ enabled: Bool) {
+        guard modelTextureEnabled != enabled else { return }
+        modelTextureEnabled = enabled
+        needsSnapshotRebuild = true
+        refreshSnapshotIfPossible()
+    }
     func isModelTextureEnabled() -> Bool { modelTextureEnabled }
 }
 
@@ -753,11 +668,13 @@ extension BaseRenderer: CameraControlling {}
 extension BaseRenderer: ObjectRotating {
     func rotateObject(deltaX: Float, deltaY: Float) {
         rotationStateManager.applyInput(x: deltaX, y: deltaY)
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 
     func resetObjectRotation() {
         rotationStateManager.reset()
+        needsSnapshotRebuild = true
         refreshSnapshotIfPossible()
     }
 }

@@ -31,6 +31,16 @@ struct SubmeshSnapshot {
     let sortCenter: SIMD3<Float>
 }
 
+struct ShadowVertexLayout: Hashable, Sendable {
+    let positionOffset: Int
+    let positionFormat: MTLVertexFormat
+    let uvOffset: Int?
+    let uvFormat: MTLVertexFormat
+    let stride: Int
+    let stepRate: Int
+    let stepFunction: MTLVertexStepFunction
+}
+
 // MARK: - RenderSnapshot
 
 /// Value type — безопасно копируется из Main thread в Metal thread.
@@ -44,6 +54,7 @@ struct RenderSnapshot: @unchecked Sendable {
     let vertexBuffer: MTLBuffer
     let vertexBufferOffset: Int
     let indexBufferOffset: Int
+    let shadowVertexLayout: ShadowVertexLayout?
     let sampler:      MTLSamplerState?
 
     /// Массив submeshes для multi-pass рендеринга

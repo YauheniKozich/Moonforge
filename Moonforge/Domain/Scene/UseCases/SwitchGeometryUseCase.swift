@@ -24,27 +24,27 @@ protocol SwitchGeometryUseCase {
 
 // MARK: - Default Implementation
 
-/// Default implementation using GeometrySwitching
+/// Default implementation using Domain's SceneServiceProtocol
 @MainActor
 final class DefaultSwitchGeometryUseCase: SwitchGeometryUseCase {
-    private let geometrySwitcher: GeometrySwitching
-    private let logger: MetalLogger
+    private let sceneService: SceneServiceProtocol
+    private let logger: Logger
 
-    init(geometrySwitcher: GeometrySwitching, logger: MetalLogger) {
-        self.geometrySwitcher = geometrySwitcher
+    init(sceneService: SceneServiceProtocol, logger: Logger) {
+        self.sceneService = sceneService
         self.logger = logger
     }
 
     func execute(geometryName: String) async throws {
         logger.log("Switching geometry to: \(geometryName)", level: .info)
-        try await geometrySwitcher.switchGeometryAsync(named: geometryName)
+        try await sceneService.switchGeometry(to: geometryName)
     }
 
     func getAvailableGeometries() -> [String] {
-        geometrySwitcher.availableGeometries
+        sceneService.getAvailableGeometries()
     }
 
     func getCurrentGeometry() -> String {
-        geometrySwitcher.currentGeometryName
+        sceneService.getCurrentGeometry()
     }
 }

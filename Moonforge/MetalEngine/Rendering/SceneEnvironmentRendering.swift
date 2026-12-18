@@ -1,0 +1,14 @@
+//
+//  SceneEnvironmentRendering.swift
+//  Moonforge
+//
+
+import Metal
+import simd
+
+protocol SceneEnvironmentRendering: Sendable {
+    func encodeShadows(using commandBuffer: MTLCommandBuffer, snapshot: RenderSnapshot)
+    func encodeSharedParameters(to encoder: MTLRenderCommandEncoder, viewMatrix: simd_float4x4, time: Float)
+    func drawBackground(using encoder: MTLRenderCommandEncoder, uniforms: Uniforms)
+    func drawOverlays(using encoder: MTLRenderCommandEncoder, uniforms: Uniforms, time: Float)
+}

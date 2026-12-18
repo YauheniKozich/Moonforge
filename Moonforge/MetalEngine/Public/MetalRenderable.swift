@@ -14,6 +14,7 @@ import MetalKit
 protocol MetalRendererDelegate: AnyObject {
     func renderer(_ renderer: MetalRenderable, didFailWithError error: Error)
     func renderer(_ renderer: MetalRenderable, didUpdateFPS fps: Double)
+    func renderer(_ renderer: MetalRenderable, didChangeLoadingState isLoading: Bool)
 }
 
 // MARK: - Renderer Protocol
@@ -24,9 +25,8 @@ protocol MetalRenderable: AnyObject {
     nonisolated var device: MTLDevice { get }
 
     func setup(metalView: MTKView) throws
-    /// Backward-compatibility shim. New gesture flows should use `ObjectRotating`.
-    func rotate(x: Float, y: Float)
     func updateRenderSnapshot(for view: MTKView)
+    func resetTiming()
 
     nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor)
     nonisolated func cleanup()

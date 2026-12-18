@@ -49,6 +49,6 @@ enum SceneRendererBootstrap {
                 preferredCameraDistance: MetalConfiguration.Geometry.usdzCameraDistance)
         }
 
-        renderer.setInitialGeometry(named: "usdz")
+        renderer.setInitialGeometry(named: MetalConfiguration.Scene.initialGeometryName)
     }
 }

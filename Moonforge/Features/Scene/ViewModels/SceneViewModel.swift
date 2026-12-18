@@ -17,36 +17,28 @@ import Observation
 final class SceneViewModel: MetalRendererDelegate {
     // MARK: - Properties
 
-    var rotationSensitivity: Double = 0.005 {
+    var rotationSensitivity: Double = Settings.default.rotationSensitivity {
         didSet {
-            let clampedValue = rotationSensitivity.clamped(to: rotationSensitivityRange)
+            let clampedValue = rotationSensitivity.clamped(to: Settings.rotationSensitivityRange)
             if rotationSensitivity != clampedValue {
                 rotationSensitivity = clampedValue
                 return
             }
 
             guard oldValue != rotationSensitivity else { return }
-            scheduleRotationUpdate()
-        }
-    }
-
-    var velocitySensitivity: Double = 0.0001 {
-        didSet {
-            let clampedValue = velocitySensitivity.clamped(to: velocitySensitivityRange)
-            if velocitySensitivity != clampedValue {
-                velocitySensitivity = clampedValue
-                return
-            }
-
-            guard oldValue != velocitySensitivity else { return }
-            scheduleRotationUpdate()
+            logger.log("Camera rotation sensitivity updated: \(rotationSensitivity)", level: .debug)
         }
     }
 
     private(set) var errorMessage: String?
     private(set) var setupAttempt = 0
+    private(set) var isRendererLoading = false
+    var isLoading: Bool {
+        (isRendererLoading || geometryTask != nil) && errorMessage == nil
+    }
     @ObservationIgnored private var failedGeometry: String?
     @ObservationIgnored private(set) var geometryTask: Task<Void, Never>?
+    @ObservationIgnored private(set) var textureToggleTask: Task<Void, Never>?
 
     // MARK: - Computed Properties (from debugService)
 
@@ -74,11 +66,6 @@ final class SceneViewModel: MetalRendererDelegate {
         set { debugService.modelTextureEnabled = newValue }
     }
 
-    // MARK: - Configuration
-
-    private let rotationSensitivityRange: ClosedRange<Double> = 0.000001...0.1
-    private let velocitySensitivityRange: ClosedRange<Double> = 0.0000001...0.01
-
     // MARK: - Private Properties
 
     @ObservationIgnored
@@ -86,11 +73,9 @@ final class SceneViewModel: MetalRendererDelegate {
     @ObservationIgnored
     private let toggleModelTextureUseCase: ToggleModelTextureUseCase
     @ObservationIgnored
-    private let adjustCameraUseCase: AdjustCameraUseCase
+    private let objectRotator: ObjectRotating?
     @ObservationIgnored
-    private let sceneService: SceneServiceProtocol
-    @ObservationIgnored
-    private let logger: MetalLogger
+    private let logger: Logger
     @ObservationIgnored
     let renderer: MetalRenderable
     @ObservationIgnored
@@ -98,40 +83,32 @@ final class SceneViewModel: MetalRendererDelegate {
 
     // MARK: - Initialization
 
-    /// Initialize the ViewModel with UseCases and renderer.
-    /// - Parameters:
-    ///   - switchGeometryUseCase: UseCase for switching geometry
-    ///   - toggleModelTextureUseCase: UseCase for toggling model texture
-    ///   - adjustCameraUseCase: UseCase for adjusting camera
-    ///   - sceneService: Service for scene operations
-    ///   - renderer: Metal renderer for direct operations
-    ///   - logger: Logger for diagnostic output
+    /// Initialize the ViewModel with UseCases, scene services, and renderer.
     init(
         switchGeometryUseCase: SwitchGeometryUseCase,
         toggleModelTextureUseCase: ToggleModelTextureUseCase,
-        adjustCameraUseCase: AdjustCameraUseCase,
         sceneService: SceneServiceProtocol,
         renderer: MetalRenderable,
-        logger: MetalLogger
+        debugInfoProvider: RenderDebugInfoProvider? = nil,
+        objectRotator: ObjectRotating? = nil,
+        logger: Logger
     ) {
         self.switchGeometryUseCase = switchGeometryUseCase
         self.toggleModelTextureUseCase = toggleModelTextureUseCase
-        self.adjustCameraUseCase = adjustCameraUseCase
-        self.sceneService = sceneService
         self.renderer = renderer
+        self.objectRotator = objectRotator ?? (renderer as? ObjectRotating)
         self.logger = logger
-        
-        // Safe cast с fallback для renderer, который не поддерживает debug info
-        let debugInfoProvider: RenderDebugInfoProvider
-        if let provider = renderer as? RenderDebugInfoProvider {
-            debugInfoProvider = provider
+
+        let resolvedDebugProvider: RenderDebugInfoProvider
+        if let provider = debugInfoProvider ?? (renderer as? RenderDebugInfoProvider) {
+            resolvedDebugProvider = provider
         } else {
-            debugInfoProvider = EmptyDebugInfoProvider()
+            resolvedDebugProvider = EmptyDebugInfoProvider()
             logger.log("Renderer doesn't conform to RenderDebugInfoProvider — using empty provider", level: .warning)
         }
-        
+
         self.debugService = SceneDebugService(
-            debugInfoProvider: debugInfoProvider,
+            debugInfoProvider: resolvedDebugProvider,
             sceneService: sceneService
         )
 
@@ -140,16 +117,13 @@ final class SceneViewModel: MetalRendererDelegate {
 
     deinit {
         geometryTask?.cancel()
+        textureToggleTask?.cancel()
     }
 
     // MARK: - State Updates
 
     func updateRotationSensitivity(_ value: Double) {
         rotationSensitivity = value
-    }
-
-    func updateVelocitySensitivity(_ value: Double) {
-        velocitySensitivity = value
     }
 
     func clearError() {
@@ -211,28 +185,37 @@ final class SceneViewModel: MetalRendererDelegate {
     }
 
     func toggleModelTexture() {
-        Task {
+        textureToggleTask?.cancel()
+        textureToggleTask = Task { [weak self, toggleModelTextureUseCase] in
+            defer {
+                if !Task.isCancelled { self?.textureToggleTask = nil }
+            }
+            guard !Task.isCancelled else { return }
             await toggleModelTextureUseCase.execute()
+            guard let self, !Task.isCancelled else { return }
             modelTextureEnabled = toggleModelTextureUseCase.isModelTextureEnabled()
         }
     }
 
+    func handleSceneActivityChange(isActive: Bool, isDebugPanelVisible: Bool) {
+        if isActive {
+            renderer.resetTiming()
+            if isDebugPanelVisible {
+                startDebugPolling()
+            }
+        } else {
+            debugService.fps = nil
+            stopDebugPolling()
+        }
+    }
+
     func rotateObject(deltaX: Float, deltaY: Float) {
-        guard let objectRotator = renderer as? ObjectRotating else {
+        guard let objectRotator else {
             logger.log("Renderer doesn't conform to ObjectRotating", level: .warning)
             return
         }
 
         objectRotator.rotateObject(deltaX: deltaX, deltaY: deltaY)
-    }
-
-    func applyPinchScale(_ scale: Float) {
-        guard let cameraController = renderer as? CameraControlling else {
-            logger.log("Renderer doesn't conform to CameraControlling", level: .warning)
-            return
-        }
-
-        cameraController.applyPinch(scale: scale)
     }
 
     // MARK: - Debug Polling Control
@@ -266,13 +249,9 @@ final class SceneViewModel: MetalRendererDelegate {
         debugService.fps = fps
     }
 
-    // MARK: - Private Methods
-
-    private func scheduleRotationUpdate() {
-        logger.log(
-            "Object rotation sensitivity updated: rotation=\(rotationSensitivity), velocityLegacy=\(velocitySensitivity)",
-            level: .debug
-        )
+    @MainActor
+    func renderer(_ renderer: MetalRenderable, didChangeLoadingState isLoading: Bool) {
+        isRendererLoading = isLoading
     }
 }
 
