@@ -543,14 +543,16 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
         let snapshot = SnapshotBuilder.build(
             geometry: geometry,
-            pipeline: pipeline,
-            depthStencil: depthStencil,
+            resources: .init(
+                pipeline: pipeline,
+                depthStencil: depthStencil,
+                sampler: samplerState,
+                texture: textureRepository.texture
+            ),
             rotation: rotationStateManager.getSnapshot(),
             cameraState: smoothedCameraState(at: CACurrentMediaTime()),
             drawableSize: drawableSize,
-            sampler: samplerState,
-            modelTextureEnabled: modelTextureEnabled,
-            texture: textureRepository.texture
+            modelTextureEnabled: modelTextureEnabled
         )
 
         snapshotLock.withLock { $0 = snapshot }

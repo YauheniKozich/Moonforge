@@ -102,7 +102,7 @@ struct TextureRepositoryConcurrencyTests {
 
         // Step 3: Cleanup is called before load finishes (increments generation to 1, clears cache)
         repository.cleanup()
-        #expect(underlyingCache.count == 0)
+        #expect(underlyingCache.isEmpty)
         #expect(repository.texture == nil)
 
         // Step 4: Allow the loader to complete and attempt publishing with generation 0
@@ -112,7 +112,7 @@ struct TextureRepositoryConcurrencyTests {
         // Step 5: Verify stale texture was rejected and NOT inserted into cache
         #expect(publishedTexture == nil, "Stale texture from prior generation must not be published")
         #expect(repository.texture == nil, "Repository texture must remain nil after cleanup")
-        #expect(underlyingCache.count == 0, "Stale texture must not resurrect into cache after cleanup")
+        #expect(underlyingCache.isEmpty, "Stale texture must not resurrect into cache after cleanup")
     }
 
     @Test
@@ -152,6 +152,6 @@ struct TextureRepositoryConcurrencyTests {
         // Ensure final cleanup leaves consistent state without deadlocks
         repository.cleanup()
         #expect(repository.texture == nil)
-        #expect(underlyingCache.count == 0)
+        #expect(underlyingCache.isEmpty)
     }
 }

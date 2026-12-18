@@ -44,6 +44,10 @@ final class LRUCache<Key: Hashable, Value> {
         lock.withLockUnchecked { $0.storage.count }
     }
 
+    var isEmpty: Bool {
+        lock.withLockUnchecked { $0.storage.isEmpty }
+    }
+
     func value(forKey key: Key) -> Value? {
         lock.withLockUnchecked { state in
             guard let node = state.storage[key] else { return nil }

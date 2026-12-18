@@ -178,24 +178,7 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         comparison.tAddressMode = .clampToEdge
         guard let compareState = device.makeSamplerState(descriptor: comparison) else { throw MetalError.bufferCreationFailed }
         shadowSampler = compareState
-        let back = MetalConfiguration.Moon.direction
-        let eye = back * MetalConfiguration.Moon.shadowCameraDistance
-        let referenceUp = abs(back.y) > 0.99 ? SIMD3<Float>(1,0,0) : SIMD3<Float>(0,1,0)
-        let right = simd_normalize(simd_cross(referenceUp,back))
-        let up = simd_cross(back,right)
-        let lightView = simd_float4x4(columns: (
-            SIMD4<Float>(right.x,up.x,back.x,0), SIMD4<Float>(right.y,up.y,back.y,0),
-            SIMD4<Float>(right.z,up.z,back.z,0), SIMD4<Float>(-simd_dot(right,eye),-simd_dot(up,eye),-simd_dot(back,eye),1)))
-        let shadowScale = MetalConfiguration.Shadows.orthoScale
-        let shadowNear = MetalConfiguration.Shadows.nearZ
-        let shadowFar = MetalConfiguration.Shadows.farZ
-        let shadowDepthRange = shadowFar - shadowNear
-        let projection = simd_float4x4(columns: (
-            SIMD4<Float>(shadowScale, 0, 0, 0),
-            SIMD4<Float>(0, shadowScale, 0, 0),
-            SIMD4<Float>(0, 0, -1.0 / shadowDepthRange, 0),
-            SIMD4<Float>(0, 0, -shadowNear / shadowDepthRange, 1)))
-        lightMatrix = projection * lightView
+        lightMatrix = Self.makeLightMatrix()
 
         rainSystem = try RainSystem(
             device: device,
@@ -226,13 +209,46 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         sampler = samplingState
 
         try Task.checkCancellation()
-        var mesh: [StoneVertex] = []
-        func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, tint: SIMD3<Float>) {
+        var builder = StoneMeshBuilder()
+        let mesh = builder.build()
+        vertexCount = mesh.count
+        guard let buffer = device.makeBuffer(bytes: mesh, length: mesh.count * MemoryLayout<StoneVertex>.stride, options: .storageModeShared) else {
+            throw MetalError.bufferCreationFailed
+        }
+        vertices = buffer
+    }
+
+    private static func makeLightMatrix() -> simd_float4x4 {
+        let back = MetalConfiguration.Moon.direction
+        let eye = back * MetalConfiguration.Moon.shadowCameraDistance
+        let referenceUp = abs(back.y) > 0.99 ? SIMD3<Float>(1,0,0) : SIMD3<Float>(0,1,0)
+        let right = simd_normalize(simd_cross(referenceUp,back))
+        let up = simd_cross(back,right)
+        let lightView = simd_float4x4(columns: (
+            SIMD4<Float>(right.x,up.x,back.x,0), SIMD4<Float>(right.y,up.y,back.y,0),
+            SIMD4<Float>(right.z,up.z,back.z,0), SIMD4<Float>(-simd_dot(right,eye),-simd_dot(up,eye),-simd_dot(back,eye),1)))
+        let shadowScale = MetalConfiguration.Shadows.orthoScale
+        let shadowNear = MetalConfiguration.Shadows.nearZ
+        let shadowFar = MetalConfiguration.Shadows.farZ
+        let shadowDepthRange = shadowFar - shadowNear
+        let projection = simd_float4x4(columns: (
+            SIMD4<Float>(shadowScale, 0, 0, 0),
+            SIMD4<Float>(0, shadowScale, 0, 0),
+            SIMD4<Float>(0, 0, -1.0 / shadowDepthRange, 0),
+            SIMD4<Float>(0, 0, -shadowNear / shadowDepthRange, 1)))
+        return projection * lightView
+    }
+
+    private struct StoneMeshBuilder {
+        private let envConfig = MetalConfiguration.Environment.self
+        private var mesh: [StoneVertex] = []
+
+        private mutating func quad(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ d: SIMD3<Float>, tint: SIMD3<Float>) {
             let normal = simd_normalize(simd_cross(b - a, c - a))
             mesh.append(contentsOf: [a, b, c, a, c, d].map { StoneVertex(position: $0, normal: normal, tint: tint) })
         }
-        let stone = MetalConfiguration.Environment.stoneTint
-        func box(center: SIMD3<Float>, size: SIMD3<Float>, tint: SIMD3<Float>) {
+
+        private mutating func box(center: SIMD3<Float>, size: SIMD3<Float>, tint: SIMD3<Float>) {
             let lo = center - size * 0.5, hi = center + size * 0.5
             let p: [SIMD3<Float>] = [
                 [lo.x,lo.y,lo.z], [hi.x,lo.y,lo.z], [hi.x,hi.y,lo.z], [lo.x,hi.y,lo.z],
@@ -242,7 +258,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                 quad(p[face[0]], p[face[1]], p[face[2]], p[face[3]], tint: tint)
             }
         }
-        func ellipsoid(center: SIMD3<Float>, radii: SIMD3<Float>, tint: SIMD3<Float>, openFace: Bool = false) {
+
+        private mutating func ellipsoid(center: SIMD3<Float>, radii: SIMD3<Float>, tint: SIMD3<Float>, openFace: Bool = false) {
             for latitude in 0..<16 {
                 for longitude in 0..<32 {
                     func point(_ row: Int, _ column: Int) -> StoneVertex {
@@ -264,7 +281,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                 }
             }
         }
-        func skullLantern(center: SIMD3<Float>) {
+
+        private mutating func skullLantern(center: SIMD3<Float>) {
             let firstVertex = mesh.count
             // Negative red marks bone/cavity materials; red > 1 marks emission.
             let bone = SIMD3<Float>(-0.76,0.71,0.6)
@@ -304,57 +322,57 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                 mesh[index].position = center + (mesh[index].position - center) * envConfig.lanternScale
             }
         }
-        let floorExtent = envConfig.floorHalfExtent
-        let floorY = envConfig.floorY
-        quad([-floorExtent, floorY, floorExtent], [floorExtent, floorY, floorExtent], [floorExtent, floorY, -floorExtent], [-floorExtent, floorY, -floorExtent], tint: stone)
-        // Two concentric steps form a genuine raised stone pedestal.
-        for (radius, bottom, top) in [
-            (envConfig.pedestalOuterRadius, envConfig.pedestalOuterBottomY, envConfig.pedestalOuterTopY),
-            (envConfig.pedestalInnerRadius, envConfig.pedestalInnerBottomY, envConfig.pedestalInnerTopY)
-        ] {
-            for i in 0..<envConfig.pedestalSegments {
-                let a = Float(i) * 2 * .pi / Float(envConfig.pedestalSegments)
-                let b = Float(i + 1) * 2 * .pi / Float(envConfig.pedestalSegments)
-                let p = SIMD3<Float>(sin(a) * radius, top, cos(a) * radius)
-                let q = SIMD3<Float>(sin(b) * radius, top, cos(b) * radius)
-                quad([0,top,0], p, q, [0,top,0], tint: stone * 1.25)
-                quad(p, [p.x,bottom,p.z], [q.x,bottom,q.z], q, tint: stone)
-            }
-        }
-        for centerX in envConfig.archPairCentersX {
-            let z = envConfig.archZ
-            for side: Float in [-1, 1] {
-                let x = centerX + side * envConfig.archPillarHalfOffset
-                for row in 0..<8 {
-                    box(center: [x, -1.05 + Float(row) * 0.21, z], size: [0.28,0.205,0.4], tint: stone)
+
+        mutating func build() -> [StoneVertex] {
+            let stone = envConfig.stoneTint
+            let floorExtent = envConfig.floorHalfExtent
+            let floorY = envConfig.floorY
+            quad([-floorExtent, floorY, floorExtent], [floorExtent, floorY, floorExtent], [floorExtent, floorY, -floorExtent], [-floorExtent, floorY, -floorExtent], tint: stone)
+            // Two concentric steps form a genuine raised stone pedestal.
+            for (radius, bottom, top) in [
+                (envConfig.pedestalOuterRadius, envConfig.pedestalOuterBottomY, envConfig.pedestalOuterTopY),
+                (envConfig.pedestalInnerRadius, envConfig.pedestalInnerBottomY, envConfig.pedestalInnerTopY)
+            ] {
+                for i in 0..<envConfig.pedestalSegments {
+                    let a = Float(i) * 2 * .pi / Float(envConfig.pedestalSegments)
+                    let b = Float(i + 1) * 2 * .pi / Float(envConfig.pedestalSegments)
+                    let p = SIMD3<Float>(sin(a) * radius, top, cos(a) * radius)
+                    let q = SIMD3<Float>(sin(b) * radius, top, cos(b) * radius)
+                    quad([0,top,0], p, q, [0,top,0], tint: stone * 1.25)
+                    quad(p, [p.x,bottom,p.z], [q.x,bottom,q.z], q, tint: stone)
                 }
-                box(center: [x,-1.09,z], size: [0.43,0.22,0.56], tint: stone)
-                box(center: [x,0.61,z], size: [0.38,0.13,0.5], tint: stone)
-                // Pointed arches: extruded masonry wedges along each rising half.
-                for segment in 0..<12 {
-                    func point(_ t: Float, outer: Bool, front: Bool) -> SIMD3<Float> {
-                        let width: Float = outer ? 0.91 : 0.67
-                        return [centerX + side * width * (1 - t),
-                                0.66 + 1.12 * sin(t * .pi / 2) + (outer ? 0.17 : 0),
-                                z + (front ? 0.2 : -0.2)]
+            }
+            for centerX in envConfig.archPairCentersX {
+                let z = envConfig.archZ
+                for side: Float in [-1, 1] {
+                    let x = centerX + side * envConfig.archPillarHalfOffset
+                    for row in 0..<8 {
+                        box(center: [x, -1.05 + Float(row) * 0.21, z], size: [0.28,0.205,0.4], tint: stone)
                     }
-                    let t = Float(segment) / 12, u = Float(segment + 1) / 12 - 0.003
-                    let a = point(t, outer: false, front: true), b = point(u, outer: false, front: true)
-                    let c = point(u, outer: true, front: true), d = point(t, outer: true, front: true)
-                    quad(a,b,c,d,tint: stone)
-                    let shift = SIMD3<Float>(0,0,-0.4)
-                    quad(d+shift,c+shift,b+shift,a+shift,tint: stone)
-                    quad(a,a+shift,b+shift,b,tint: stone)
-                    quad(c,c+shift,d+shift,d,tint: stone)
+                    box(center: [x,-1.09,z], size: [0.43,0.22,0.56], tint: stone)
+                    box(center: [x,0.61,z], size: [0.38,0.13,0.5], tint: stone)
+                    // Pointed arches: extruded masonry wedges along each rising half.
+                    for segment in 0..<12 {
+                        func point(_ t: Float, outer: Bool, front: Bool) -> SIMD3<Float> {
+                            let width: Float = outer ? 0.91 : 0.67
+                            return [centerX + side * width * (1 - t),
+                                    0.66 + 1.12 * sin(t * .pi / 2) + (outer ? 0.17 : 0),
+                                    z + (front ? 0.2 : -0.2)]
+                        }
+                        let t = Float(segment) / 12, u = Float(segment + 1) / 12 - 0.003
+                        let a = point(t, outer: false, front: true), b = point(u, outer: false, front: true)
+                        let c = point(u, outer: true, front: true), d = point(t, outer: true, front: true)
+                        quad(a,b,c,d,tint: stone)
+                        let shift = SIMD3<Float>(0,0,-0.4)
+                        quad(d+shift,c+shift,b+shift,a+shift,tint: stone)
+                        quad(a,a+shift,b+shift,b,tint: stone)
+                        quad(c,c+shift,d+shift,d,tint: stone)
+                    }
+                    skullLantern(center: [x, MetalConfiguration.Lighting.lanternY, z + envConfig.archLanternZOffset])
                 }
-                skullLantern(center: [x, MetalConfiguration.Lighting.lanternY, z + envConfig.archLanternZOffset])
             }
+            return mesh
         }
-        vertexCount = mesh.count
-        guard let buffer = device.makeBuffer(bytes: mesh, length: mesh.count * MemoryLayout<StoneVertex>.stride, options: .storageModeShared) else {
-            throw MetalError.bufferCreationFailed
-        }
-        vertices = buffer
     }
 
     func encodeSharedParameters(to encoder: MTLRenderCommandEncoder, viewMatrix: simd_float4x4, time: Float) {

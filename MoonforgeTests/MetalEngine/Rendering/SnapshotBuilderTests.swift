@@ -28,14 +28,16 @@ struct SnapshotBuilderTests {
 
         let snapshot = SnapshotBuilder.build(
             geometry: geometry,
-            pipeline: pipeline,
-            depthStencil: depthStencil,
+            resources: .init(
+                pipeline: pipeline,
+                depthStencil: depthStencil,
+                sampler: nil,
+                texture: nil
+            ),
             rotation: objectRotation,
             cameraState: cameraState,
             drawableSize: CGSize(width: 300, height: 200),
-            sampler: nil,
-            modelTextureEnabled: false,
-            texture: nil
+            modelTextureEnabled: false
         )
 
         let expectedModelMatrix = float4x4.rotationX(objectRotation.x) * .rotationY(objectRotation.y) * .rotationZ(objectRotation.z)
@@ -55,14 +57,16 @@ struct SnapshotBuilderTests {
 
         let cubeSnapshot = SnapshotBuilder.build(
             geometry: cube,
-            pipeline: cubePipeline,
-            depthStencil: depthStencil,
+            resources: .init(
+                pipeline: cubePipeline,
+                depthStencil: depthStencil,
+                sampler: nil,
+                texture: nil
+            ),
             rotation: .zero,
             cameraState: CameraState(yaw: 0, pitch: 0, distance: 3.0, pan: .zero),
             drawableSize: CGSize(width: 300, height: 200),
-            sampler: nil,
-            modelTextureEnabled: false,
-            texture: nil
+            modelTextureEnabled: false
         )
 
         let cubeLayout = try #require(cubeSnapshot.shadowVertexLayout)
@@ -163,7 +167,8 @@ struct SnapshotBuilderTests {
         #expect(MetalConfiguration.Shadows.resolution > 0)
         #expect(MetalConfiguration.Rain.depthMapResolution > 0)
         #expect(MetalConfiguration.Rain.dropCount > 0)
-        #expect(MetalConfiguration.Fireflies.count > 0)
+        let fireflyCount = MetalConfiguration.Fireflies.count
+        #expect(fireflyCount > 0)
 
         let lighting = MetalConfiguration.Lighting.shaderParameters
         #expect(lighting.moonLightColorIntensity.w == MetalConfiguration.Moon.directLightIntensity)
@@ -378,14 +383,16 @@ struct SnapshotBuilderTests {
         )
         let modelSnapshot = SnapshotBuilder.build(
             geometry: modelGeometry,
-            pipeline: modelPipeline,
-            depthStencil: depthStencil,
+            resources: .init(
+                pipeline: modelPipeline,
+                depthStencil: depthStencil,
+                sampler: nil,
+                texture: nil
+            ),
             rotation: .zero,
             cameraState: CameraState(yaw: 0, pitch: 0.2, distance: 3.2, pan: .zero),
             drawableSize: CGSize(width: 128, height: 128),
-            sampler: nil,
-            modelTextureEnabled: false,
-            texture: nil
+            modelTextureEnabled: false
         )
 
         let commandQueue = try #require(device.makeCommandQueue())

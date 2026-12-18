@@ -50,7 +50,7 @@ struct TextureCacheTests {
         cache.set("texture2", texture: mockTexture)
         cache.clear()
 
-        #expect(cache.count == 0)
+        #expect(cache.isEmpty)
     }
 
     // MARK: - LRU Eviction
@@ -216,7 +216,7 @@ struct TextureCacheTests {
     func testCount() throws {
         let cache = TextureCache(capacity: 3)
         let mockTexture = try createMockTexture()
-        #expect(cache.count == 0)
+        #expect(cache.isEmpty)
 
         cache.set("texture1", texture: mockTexture)
         #expect(cache.count == 1)

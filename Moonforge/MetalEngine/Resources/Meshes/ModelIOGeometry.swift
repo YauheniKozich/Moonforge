@@ -112,6 +112,34 @@ final class ModelIOGeometry: GeometrySource {
         vertexDescriptor = mtlDescriptor
         let meshesReady = CACurrentMediaTime()
         
+        submeshes = try Self.makeSubmeshes(
+            from: metalMeshes,
+            device: device,
+            assetDirectory: url.deletingLastPathComponent(),
+            logger: logger
+        )
+        loadStatus = (generatedNormals || generatedUVs) ? .missingAttributes : .ok
+        let now = CACurrentMediaTime()
+        let assetMs = (assetReady - preparationStart) * 1000
+        let meshesMs = (meshesReady - assetReady) * 1000
+        let materialsMs = (now - meshesReady) * 1000
+        let totalMs = (now - preparationStart) * 1000
+        preparationSummary = "Model preparation '\(resourceName)': "
+            + "asset_ms=\(assetMs), "
+            + "meshes_ms=\(meshesMs), "
+            + "materials_ms=\(materialsMs), "
+            + "total_ms=\(totalMs), "
+            + "mainThread=\(Thread.isMainThread)"
+        logger?.log(preparationSummary, level: .debug)
+        logger?.log("ModelIOGeometry: Created \(submeshes.count) submeshes across \(metalMeshes.count) meshes", level: .debug)
+    }
+
+    private static func makeSubmeshes(
+        from metalMeshes: [(mdl: MDLMesh, mtk: MTKMesh)],
+        device: MTLDevice,
+        assetDirectory: URL,
+        logger: MetalLogger?
+    ) throws -> [SubmeshGeometry] {
         var createdSubmeshes: [SubmeshGeometry] = []
         let textureLoader = MTKTextureLoader(device: device)
 
@@ -134,7 +162,7 @@ final class ModelIOGeometry: GeometrySource {
                 let material = mdlSubmesh?.material
                 let materialData = try Self.resolveMaterialData(
                     from: material,
-                    assetDirectory: url.deletingLastPathComponent(),
+                    assetDirectory: assetDirectory,
                     textureLoader: textureLoader,
                     logger: logger
                 )
@@ -186,21 +214,7 @@ final class ModelIOGeometry: GeometrySource {
             throw MetalError.modelLoadingFailed("No supported submeshes found in asset")
         }
 
-        submeshes = createdSubmeshes
-        loadStatus = (generatedNormals || generatedUVs) ? .missingAttributes : .ok
-        let now = CACurrentMediaTime()
-        let assetMs = (assetReady - preparationStart) * 1000
-        let meshesMs = (meshesReady - assetReady) * 1000
-        let materialsMs = (now - meshesReady) * 1000
-        let totalMs = (now - preparationStart) * 1000
-        preparationSummary = "Model preparation '\(resourceName)': "
-            + "asset_ms=\(assetMs), "
-            + "meshes_ms=\(meshesMs), "
-            + "materials_ms=\(materialsMs), "
-            + "total_ms=\(totalMs), "
-            + "mainThread=\(Thread.isMainThread)"
-        logger?.log(preparationSummary, level: .debug)
-        logger?.log("ModelIOGeometry: Created \(submeshes.count) submeshes across \(metalMeshes.count) meshes", level: .debug)
+        return createdSubmeshes
     }
 
     private static func makeMDLVertexDescriptor() -> MDLVertexDescriptor {

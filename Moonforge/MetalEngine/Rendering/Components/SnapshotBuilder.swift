@@ -21,47 +21,22 @@ import simd
 /// - This struct is stateless — all methods are pure functions
 /// - Safe to call from any thread
 /// - Typically called from render thread before each frame
-///
-/// Usage:
-/// ```swift
-/// let snapshot = SnapshotBuilder.build(
-///     geometry: geometry,
-///     pipeline: pipeline,
-///     depthStencil: depthStencil,
-///     rotation: rotationState.getSnapshot(),
-///     cameraState: cameraComponent.getStateSnapshot(),
-///     drawableSize: view.drawableSize,
-///     sampler: samplerState,
-///     modelTextureEnabled: modelTextureEnabled,
-///     texture: texture
-/// )
-/// ```
 struct SnapshotBuilder {
-    
+    struct Resources {
+        let pipeline: MTLRenderPipelineState
+        let depthStencil: MTLDepthStencilState
+        let sampler: MTLSamplerState?
+        let texture: MTLTexture?
+    }
+
     /// Build a complete render snapshot from current state.
-    ///
-    /// - Parameters:
-    ///   - geometry: Source geometry with vertex/index buffers
-    ///   - pipeline: Render pipeline state for this geometry
-    ///   - depthStencil: Depth stencil state
-    ///   - rotation: Current rotation state (from RotationStateManager)
-    ///   - cameraState: Current camera state (from CameraComponent)
-    ///   - drawableSize: Size of the drawable in points
-    ///   - sampler: Sampler state for texture sampling
-    ///   - modelTextureEnabled: Whether model textures should be used
-    ///   - texture: Optional texture for rendering
-    ///
-    /// - Returns: Complete RenderSnapshot ready for rendering
     static func build(
         geometry: GeometrySource,
-        pipeline: MTLRenderPipelineState,
-        depthStencil: MTLDepthStencilState,
+        resources: Resources,
         rotation: SIMD3<Float>,
         cameraState: CameraState,
         drawableSize: CGSize,
-        sampler: MTLSamplerState?,
-        modelTextureEnabled: Bool,
-        texture: MTLTexture?
+        modelTextureEnabled: Bool
     ) -> RenderSnapshot {
         // Build submeshes for multi-pass rendering
         let submeshSnapshots = buildSubmeshSnapshots(
@@ -97,7 +72,7 @@ struct SnapshotBuilder {
             geometry: geometry,
             submeshSnapshots: submeshSnapshots,
             modelTextureEnabled: modelTextureEnabled,
-            texture: texture
+            texture: resources.texture
         )
         
         // Legacy fields for backward compatibility
@@ -109,13 +84,13 @@ struct SnapshotBuilder {
         return RenderSnapshot(
             rotation: rotation,
             uniforms: uniforms,
-            pipeline: pipeline,
-            depthStencil: depthStencil,
+            pipeline: resources.pipeline,
+            depthStencil: resources.depthStencil,
             vertexBuffer: geometry.vertexBuffer,
             vertexBufferOffset: geometry.vertexBufferOffset,
             indexBufferOffset: geometry.indexBufferOffset,
             shadowVertexLayout: makeShadowVertexLayout(from: geometry.vertexDescriptor),
-            sampler: sampler,
+            sampler: resources.sampler,
             submeshes: submeshSnapshots,
             indexBuffer: legacyIndexBuffer,
             indexCount: legacyIndexCount,

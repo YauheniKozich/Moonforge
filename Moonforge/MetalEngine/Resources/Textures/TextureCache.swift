@@ -77,6 +77,10 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
         cache.count
     }
 
+    var isEmpty: Bool {
+        cache.isEmpty
+    }
+
     /// The maximum capacity of the cache
     var capacity: Int {
         cache.capacity
