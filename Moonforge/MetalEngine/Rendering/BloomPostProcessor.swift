@@ -1,6 +1,6 @@
 @preconcurrency import MetalKit
 
-/// Mutable CPU state is accessed only under BaseRenderer.bloomLock. Frame textures are
+/// Mutable CPU state is accessed only under FrameRenderer.bloomLock. Frame textures are
 /// encoded on the renderer's single command queue; Metal tracks the pass hazards.
 final class BloomPostProcessor: @unchecked Sendable {
     static let scenePixelFormat = MetalConfiguration.Bloom.scenePixelFormat
@@ -53,7 +53,12 @@ final class BloomPostProcessor: @unchecked Sendable {
             descriptor.usage = usage
             return device.makeTexture(descriptor: descriptor)
         }
-        guard let scene = texture(width: target.width, height: target.height, format: Self.scenePixelFormat, usage: [.renderTarget, .shaderRead]) else {
+        guard let scene = texture(
+            width: target.width,
+            height: target.height,
+            format: Self.scenePixelFormat,
+            usage: [.renderTarget, .shaderRead]
+        ) else {
             return nil
         }
 
@@ -112,18 +117,18 @@ final class BloomPostProcessor: @unchecked Sendable {
         return pass
     }
 
+    // Dispatch full groups for GPUs without non-uniform threadgroup support.
+    // Kernels guard pixels outside the texture bounds in the final groups.
+    private func groups(for destination: MTLTexture, threads: MTLSize) -> MTLSize {
+        MTLSize(
+            width: (destination.width + threads.width - 1) / threads.width,
+            height: (destination.height + threads.height - 1) / threads.height,
+            depth: 1
+        )
+    }
+
     func encode(frame: Frame, original: MTLRenderPassDescriptor, commandBuffer: MTLCommandBuffer) {
         let threads = MTLSize(width: 8, height: 8, depth: 1)
-        // Dispatch full groups for GPUs without non-uniform threadgroup support.
-        // Kernels guard pixels outside the texture bounds in the final groups.
-        func groups(for destination: MTLTexture) -> MTLSize {
-            MTLSize(
-                width: (destination.width + threads.width - 1) / threads.width,
-                height: (destination.height + threads.height - 1) / threads.height,
-                depth: 1
-            )
-        }
-
         var bloomParams = MetalConfiguration.Bloom.shaderParameters
 
         func encodeExtract(source: MTLTexture, destination: MTLTexture) -> Bool {
@@ -133,7 +138,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             compute.setTexture(source, index: 0)
             compute.setTexture(destination, index: 1)
             compute.setBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
-            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
+            compute.dispatchThreadgroups(groups(for: destination, threads: threads), threadsPerThreadgroup: threads)
             compute.endEncoding()
             return true
         }
@@ -144,7 +149,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             compute.setComputePipelineState(downsample)
             compute.setTexture(source, index: 0)
             compute.setTexture(destination, index: 1)
-            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
+            compute.dispatchThreadgroups(groups(for: destination, threads: threads), threadsPerThreadgroup: threads)
             compute.endEncoding()
             return true
         }
@@ -157,7 +162,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             compute.setTexture(detail, index: 1)
             compute.setTexture(destination, index: 2)
             compute.setBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
-            compute.dispatchThreadgroups(groups(for: destination), threadsPerThreadgroup: threads)
+            compute.dispatchThreadgroups(groups(for: destination, threads: threads), threadsPerThreadgroup: threads)
             compute.endEncoding()
             return true
         }
@@ -184,6 +189,11 @@ final class BloomPostProcessor: @unchecked Sendable {
             ) else { return }
         }
 
+        encodeComposite(frame: frame, original: original, commandBuffer: commandBuffer)
+    }
+
+    private func encodeComposite(frame: Frame, original: MTLRenderPassDescriptor, commandBuffer: MTLCommandBuffer) {
+        var bloomParams = MetalConfiguration.Bloom.shaderParameters
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = original.colorAttachments[0].resolveTexture ?? original.colorAttachments[0].texture
         pass.colorAttachments[0].loadAction = .dontCare

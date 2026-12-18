@@ -49,8 +49,7 @@ final class PipelineManager: @unchecked Sendable {
         isBlendingEnabled: Bool = false
     ) throws -> MTLRenderPipelineState {
         switch preparePipelineRequest(
-            vertexFunction: vertexFunction,
-            fragmentFunction: fragmentFunction,
+            shaders: (vertexFunction, fragmentFunction),
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
@@ -59,6 +58,7 @@ final class PipelineManager: @unchecked Sendable {
         ) {
         case .cached(let cached):
             return cached
+
         case .uncached(let cacheKey, let descriptor):
             let pipelineState = try device.makeRenderPipelineState(descriptor: descriptor)
             return storePipeline(pipelineState, forKey: cacheKey, depthStencilPixelFormat: depthStencilPixelFormat)
@@ -77,8 +77,7 @@ final class PipelineManager: @unchecked Sendable {
     ) async throws -> MTLRenderPipelineState {
         try Task.checkCancellation()
         switch preparePipelineRequest(
-            vertexFunction: vertexFunction,
-            fragmentFunction: fragmentFunction,
+            shaders: (vertexFunction, fragmentFunction),
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
@@ -87,6 +86,7 @@ final class PipelineManager: @unchecked Sendable {
         ) {
         case .cached(let cached):
             return cached
+
         case .uncached(let cacheKey, let descriptor):
             let pipelineState = try await device.makeRenderPipelineState(descriptor: descriptor)
             try Task.checkCancellation()
@@ -95,8 +95,7 @@ final class PipelineManager: @unchecked Sendable {
     }
 
     private func preparePipelineRequest(
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction,
+        shaders: (vertex: MTLFunction, fragment: MTLFunction),
         vertexDescriptor: MTLVertexDescriptor,
         colorPixelFormat: MTLPixelFormat,
         depthStencilPixelFormat: MTLPixelFormat,
@@ -104,8 +103,7 @@ final class PipelineManager: @unchecked Sendable {
         isBlendingEnabled: Bool
     ) -> PipelineRequest {
         let cacheKey = makePipelineKey(
-            vertexFunction: vertexFunction,
-            fragmentFunction: fragmentFunction,
+            shaders: shaders,
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
@@ -118,8 +116,8 @@ final class PipelineManager: @unchecked Sendable {
         }
 
         let descriptor = PipelineDescriptorFactory.makeRenderPipelineDescriptor(
-            vertexFunction: vertexFunction,
-            fragmentFunction: fragmentFunction,
+            vertexFunction: shaders.vertex,
+            fragmentFunction: shaders.fragment,
             vertexDescriptor: vertexDescriptor,
             colorPixelFormat: colorPixelFormat,
             depthStencilPixelFormat: depthStencilPixelFormat,
@@ -166,8 +164,7 @@ final class PipelineManager: @unchecked Sendable {
     }
 
     private func makePipelineKey(
-        vertexFunction: MTLFunction,
-        fragmentFunction: MTLFunction,
+        shaders: (vertex: MTLFunction, fragment: MTLFunction),
         vertexDescriptor: MTLVertexDescriptor,
         colorPixelFormat: MTLPixelFormat,
         depthStencilPixelFormat: MTLPixelFormat,
@@ -179,9 +176,9 @@ final class PipelineManager: @unchecked Sendable {
         result.reserveCapacity(256)
         
         result.append("v:")
-        result.append(vertexFunction.name)
+        result.append(shaders.vertex.name)
         result.append("|f:")
-        result.append(fragmentFunction.name)
+        result.append(shaders.fragment.name)
         result.append("|c:")
         result.append(String(colorPixelFormat.rawValue))
         result.append("|d:")

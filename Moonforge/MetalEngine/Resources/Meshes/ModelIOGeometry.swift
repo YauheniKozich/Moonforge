@@ -59,38 +59,11 @@ final class ModelIOGeometry: GeometrySource {
         asset.loadTextures()
         let assetReady = CACurrentMediaTime()
 
-        let mdlMeshes = asset.childObjects(of: MDLMesh.self).compactMap { $0 as? MDLMesh }
-        guard !mdlMeshes.isEmpty else {
-            throw MetalError.modelLoadingFailed("No mesh found in asset")
-        }
-        var generatedNormals = false
-        var generatedUVs = false
-
-        for mdlMesh in mdlMeshes {
-            try Task.checkCancellation()
-            if mdlMesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) == nil {
-                mdlMesh.addNormals(withAttributeNamed: MDLVertexAttributeNormal, creaseThreshold: 0.0)
-                generatedNormals = true
-            }
-
-            if mdlMesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2) == nil {
-                mdlMesh.addUnwrappedTextureCoordinates(forAttributeNamed: MDLVertexAttributeTextureCoordinate)
-                generatedUVs = true
-            }
-
-            mdlMesh.vertexDescriptor = mdlDescriptor
-        }
-
+        let (mdlMeshes, status) = try Self.prepareMeshes(in: asset, descriptor: mdlDescriptor)
+        loadStatus = status
         boundsSize = try Self.bakeTransforms(in: mdlMeshes, normalizeSize: ext.lowercased() == "usdz")
 
-        let metalMeshes: [(mdl: MDLMesh, mtk: MTKMesh)] = try mdlMeshes.map { mdlMesh in
-            do {
-                return (mdlMesh, try MTKMesh(mesh: mdlMesh, device: device))
-            } catch {
-                throw MetalError.modelLoadingFailed("MTKMesh creation failed: \(error.localizedDescription)")
-            }
-        }
-
+        let metalMeshes = try Self.makeMetalMeshes(from: mdlMeshes, device: device)
         guard let firstMesh = metalMeshes.first,
               let firstVertexBufferInfo = firstMesh.mtk.vertexBuffers.first,
               !firstMesh.mtk.submeshes.isEmpty else {
@@ -118,7 +91,6 @@ final class ModelIOGeometry: GeometrySource {
             assetDirectory: url.deletingLastPathComponent(),
             logger: logger
         )
-        loadStatus = (generatedNormals || generatedUVs) ? .missingAttributes : .ok
         let now = CACurrentMediaTime()
         let assetMs = (assetReady - preparationStart) * 1000
         let meshesMs = (meshesReady - assetReady) * 1000
@@ -132,6 +104,48 @@ final class ModelIOGeometry: GeometrySource {
             + "mainThread=\(Thread.isMainThread)"
         logger?.log(preparationSummary, level: .debug)
         logger?.log("ModelIOGeometry: Created \(submeshes.count) submeshes across \(metalMeshes.count) meshes", level: .debug)
+    }
+
+    private static func makeMetalMeshes(
+        from mdlMeshes: [MDLMesh],
+        device: MTLDevice
+    ) throws -> [(mdl: MDLMesh, mtk: MTKMesh)] {
+        try mdlMeshes.map { mdlMesh in
+            do {
+                return (mdlMesh, try MTKMesh(mesh: mdlMesh, device: device))
+            } catch {
+                throw MetalError.modelLoadingFailed("MTKMesh creation failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private static func prepareMeshes(
+        in asset: MDLAsset,
+        descriptor mdlDescriptor: MDLVertexDescriptor
+    ) throws -> ([MDLMesh], ModelLoadStatus) {
+        let mdlMeshes = asset.childObjects(of: MDLMesh.self).compactMap { $0 as? MDLMesh }
+        guard !mdlMeshes.isEmpty else {
+            throw MetalError.modelLoadingFailed("No mesh found in asset")
+        }
+        var generatedNormals = false
+        var generatedUVs = false
+
+        for mdlMesh in mdlMeshes {
+            try Task.checkCancellation()
+            if mdlMesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeNormal, as: .float3) == nil {
+                mdlMesh.addNormals(withAttributeNamed: MDLVertexAttributeNormal, creaseThreshold: 0.0)
+                generatedNormals = true
+            }
+
+            if mdlMesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributeTextureCoordinate, as: .float2) == nil {
+                mdlMesh.addUnwrappedTextureCoordinates(forAttributeNamed: MDLVertexAttributeTextureCoordinate)
+                generatedUVs = true
+            }
+
+            mdlMesh.vertexDescriptor = mdlDescriptor
+        }
+
+        return (mdlMeshes, (generatedNormals || generatedUVs) ? .missingAttributes : .ok)
     }
 
     private static func makeSubmeshes(
@@ -167,26 +181,6 @@ final class ModelIOGeometry: GeometrySource {
                     logger: logger
                 )
 
-                var sortCenter = SIMD3<Float>.zero
-                if let positions = mdlMesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
-                   mtkSubmesh.indexCount > 0 {
-                    let indices = indexBufferInfo.buffer.contents().advanced(by: indexBufferInfo.offset)
-                    var minimum = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
-                    var maximum = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
-                    for element in 0..<mtkSubmesh.indexCount {
-                        if element.isMultiple(of: 4096) { try Task.checkCancellation() }
-                        let vertexIndex: Int
-                        if mtkSubmesh.indexType == .uint16 {
-                            vertexIndex = Int(indices.load(fromByteOffset: element * 2, as: UInt16.self))
-                        } else {
-                            vertexIndex = Int(indices.load(fromByteOffset: element * 4, as: UInt32.self))
-                        }
-                        let position = Self.readFloat3(from: positions.dataStart.advanced(by: vertexIndex * positions.stride))
-                        minimum = simd_min(minimum, position)
-                        maximum = simd_max(maximum, position)
-                    }
-                    sortCenter = (minimum + maximum) * 0.5
-                }
                 let submesh = SubmeshGeometry(
                     vertexBuffer: vertexBufferInfo.buffer,
                     indexBuffer: indexBufferInfo.buffer,
@@ -204,7 +198,7 @@ final class ModelIOGeometry: GeometrySource {
                     metallic: materialData.metallic,
                     vertexBufferOffset: vertexBufferInfo.offset,
                     indexBufferOffset: indexBufferInfo.offset,
-                    sortCenter: sortCenter
+                    sortCenter: try sortCenter(mesh: mdlMesh, submesh: mtkSubmesh)
                 )
                 createdSubmeshes.append(submesh)
             }
@@ -215,6 +209,28 @@ final class ModelIOGeometry: GeometrySource {
         }
 
         return createdSubmeshes
+    }
+
+    private static func sortCenter(mesh: MDLMesh, submesh: MTKSubmesh) throws -> SIMD3<Float> {
+        guard let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
+              submesh.indexCount > 0 else { return .zero }
+        let indexBufferInfo = submesh.indexBuffer
+        let indices = indexBufferInfo.buffer.contents().advanced(by: indexBufferInfo.offset)
+        var minimum = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
+        var maximum = SIMD3<Float>(repeating: -.greatestFiniteMagnitude)
+        for element in 0..<submesh.indexCount {
+            if element.isMultiple(of: 4096) { try Task.checkCancellation() }
+            let vertexIndex: Int
+            if submesh.indexType == .uint16 {
+                vertexIndex = Int(indices.load(fromByteOffset: element * 2, as: UInt16.self))
+            } else {
+                vertexIndex = Int(indices.load(fromByteOffset: element * 4, as: UInt32.self))
+            }
+            let position = Self.readFloat3(from: positions.dataStart.advanced(by: vertexIndex * positions.stride))
+            minimum = simd_min(minimum, position)
+            maximum = simd_max(maximum, position)
+        }
+        return (minimum + maximum) * 0.5
     }
 
     private static func makeMDLVertexDescriptor() -> MDLVertexDescriptor {
@@ -307,9 +323,13 @@ final class ModelIOGeometry: GeometrySource {
         pointer.storeBytes(of: value.y, toByteOffset: 4, as: Float.self)
         pointer.storeBytes(of: value.z, toByteOffset: 8, as: Float.self)
     }
+}
 
+// MARK: - Material resolution
+
+extension ModelIOGeometry {
     private struct MaterialData {
-        var baseColor: SIMD4<Float> = SIMD4<Float>(1, 1, 1, 1)
+        var baseColor = SIMD4<Float>(1, 1, 1, 1)
         var baseColorTexture: MTLTexture?
         var normalTexture: MTLTexture?
         var roughnessTexture: MTLTexture?
@@ -329,15 +349,19 @@ final class ModelIOGeometry: GeometrySource {
         case .float4:
             let color = property.float4Value
             return SIMD4<Float>(color.x, color.y, color.z, color.w)
+
         case .float3:
             let color = property.float3Value
             return SIMD4<Float>(color.x, color.y, color.z, 1)
+
         case .float:
             let value = property.floatValue
             return SIMD4<Float>(value, value, value, 1)
+
         case .color:
             let color = property.float4Value
             return SIMD4<Float>(color.x, color.y, color.z, color.w)
+
         default:
             return SIMD4<Float>(1, 1, 1, 1)
         }
@@ -351,12 +375,16 @@ final class ModelIOGeometry: GeometrySource {
         switch property.type {
         case .float:
             return property.floatValue
+
         case .float2:
             return property.float2Value.x
+
         case .float3:
             return property.float3Value.x
+
         case .float4:
             return property.float4Value.x
+
         default:
             return fallback
         }
@@ -371,12 +399,15 @@ final class ModelIOGeometry: GeometrySource {
         case .float3:
             let value = property.float3Value
             return SIMD3<Float>(value.x, value.y, value.z)
+
         case .float4:
             let value = property.float4Value
             return SIMD3<Float>(value.x, value.y, value.z)
+
         case .color:
             let value = property.float4Value
             return SIMD3<Float>(value.x, value.y, value.z)
+
         default:
             return .zero
         }
@@ -407,7 +438,8 @@ final class ModelIOGeometry: GeometrySource {
                 guard let texture = colorTextureView(try candidate(), options: options) else {
                     throw MetalError.textureCreationFailed
                 }
-                logger?.log("Material '\(material?.name ?? "unnamed")' map=\(mapName): \(texture.width)x\(texture.height), format=\(texture.pixelFormat.rawValue)", level: .debug)
+                logger?.log("Material '\(material?.name ?? "unnamed")' map=\(mapName): "
+                    + "\(texture.width)x\(texture.height), format=\(texture.pixelFormat.rawValue)", level: .debug)
                 return texture
             } catch {
                 lastFailure = String(describing: error)
@@ -415,7 +447,8 @@ final class ModelIOGeometry: GeometrySource {
             }
         }
         if requested {
-            throw MetalError.modelLoadingFailed("Material '\(material?.name ?? "unnamed")' texture map \(mapName) could not be loaded: \(lastFailure ?? "missing texture data or URL")")
+            throw MetalError.modelLoadingFailed("Material '\(material?.name ?? "unnamed")' texture map \(mapName) could not be loaded: "
+                + "\(lastFailure ?? "missing texture data or URL")")
         }
         return nil
     }
@@ -430,8 +463,10 @@ final class ModelIOGeometry: GeometrySource {
         switch texture.pixelFormat {
         case .rgba8Unorm:
             return texture.makeTextureView(pixelFormat: .rgba8Unorm_srgb)
+
         case .bgra8Unorm:
             return texture.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
+
         default:
             return texture
         }

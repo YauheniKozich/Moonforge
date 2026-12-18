@@ -166,7 +166,6 @@ struct SceneView: View {
     private func validatedFloat(_ value: Double) -> Float {
         Float(value.clamped(to: 0.0000001...0.1))
     }
-
 }
 
 // MARK: - Previews

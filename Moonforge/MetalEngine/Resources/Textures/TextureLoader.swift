@@ -60,12 +60,16 @@ enum TextureLoadingError: LocalizedError {
         switch self {
         case .unknown:
             return "An unknown error occurred during texture loading"
+
         case .invalidURL:
             return "The specified URL is invalid"
+
         case .fileNotFound:
             return "The texture file was not found"
+
         case .unsupportedFormat:
             return "The texture format is not supported"
+
         case .deviceCreationFailed:
             return "Failed to create Metal device for texture loading"
         }

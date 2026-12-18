@@ -125,14 +125,7 @@ final class SceneRenderer: BaseRenderer {
                     return
                 }
                 self.attachEnvironment(scene)
-                self.isEnvironmentReadyLock.withLock { $0 = true }
-                self.isEnvironmentLoading = false
-                self.environmentTaskLock.withLock { state in
-                    if state.generation == envGeneration {
-                        state.task = nil
-                    }
-                }
-                self.notifyLoadingStateChanged()
+                self.finishEnvironmentLoad(generation: envGeneration)
             } catch is CancellationError {
                 return
             } catch {
@@ -143,14 +136,7 @@ final class SceneRenderer: BaseRenderer {
                       self.environmentTaskLock.withLock({ $0.generation == envGeneration }) else {
                     return
                 }
-                self.isEnvironmentReadyLock.withLock { $0 = true }
-                self.isEnvironmentLoading = false
-                self.environmentTaskLock.withLock { state in
-                    if state.generation == envGeneration {
-                        state.task = nil
-                    }
-                }
-                self.notifyLoadingStateChanged()
+                self.finishEnvironmentLoad(generation: envGeneration)
                 self.logMessage("GothicEnvironment preparation failed: \(error.localizedDescription)", level: .error)
                 self.delegate?.renderer(self, didFailWithError: error)
             }
@@ -163,6 +149,17 @@ final class SceneRenderer: BaseRenderer {
                 task.cancel()
             }
         }
+    }
+
+    private func finishEnvironmentLoad(generation: UInt64) {
+        isEnvironmentReadyLock.withLock { $0 = true }
+        isEnvironmentLoading = false
+        environmentTaskLock.withLock { state in
+            if state.generation == generation {
+                state.task = nil
+            }
+        }
+        notifyLoadingStateChanged()
     }
 
     func setInitialGeometry(named name: String) {

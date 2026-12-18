@@ -81,6 +81,7 @@ enum SceneServiceError: LocalizedError {
         switch self {
         case .componentNotAvailable(let component):
             return "Required component '\(component)' is not available"
+
         case .geometryNotFound(let name):
             return "Geometry '\(name)' was not found"
         }

@@ -30,6 +30,7 @@ enum ModelLoadStatus: String, Sendable {
                 return .failed
             }
             return .failed
+
         default:
             return .failed
         }

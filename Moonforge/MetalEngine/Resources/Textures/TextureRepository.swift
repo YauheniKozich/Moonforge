@@ -134,8 +134,11 @@ final class TextureRepository: @unchecked Sendable {
         }
         do {
             let texture: MTLTexture
-            if let url = resourceURL { texture = try await loader.load(from: url) }
-            else { texture = try await loader.load(named: textureName, bundle: bundle) }
+            if let url = resourceURL {
+                texture = try await loader.load(from: url)
+            } else {
+                texture = try await loader.load(named: textureName, bundle: bundle)
+            }
             return publish(texture, isFallback: false, generation: state.generation, key: key)
         } catch {
             guard !Task.isCancelled, !(error is CancellationError) else { return nil }

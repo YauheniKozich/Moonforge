@@ -346,6 +346,32 @@ struct SnapshotBuilderTests {
         pass.depthAttachment.clearDepth = 1.0
         pass.depthAttachment.storeAction = .dontCare
 
+        let modelSnapshot = try await makeRainTestSnapshot(device: device, mainLibrary: mainLibrary)
+        let commandQueue = try #require(device.makeCommandQueue())
+        let commandBuffer = try #require(commandQueue.makeCommandBuffer())
+        environment.encodeShadows(using: commandBuffer, snapshot: modelSnapshot)
+        let encoder = try #require(commandBuffer.makeRenderCommandEncoder(descriptor: pass))
+
+        let uniforms = modelSnapshot.uniforms
+        environment.encodeSharedParameters(to: encoder, viewMatrix: uniforms.viewMatrix, time: 12.5)
+        environment.drawBackground(using: encoder, uniforms: uniforms)
+        encoder.setRenderPipelineState(modelSnapshot.pipeline)
+        encoder.setDepthStencilState(modelSnapshot.depthStencil)
+        encoder.setVertexBuffer(modelSnapshot.vertexBuffer, offset: modelSnapshot.vertexBufferOffset, index: BufferIndex.vertices)
+        var vertexUniforms = uniforms
+        encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<Uniforms>.stride, index: BufferIndex.uniforms)
+        GeometryDrawEncoder.draw(snapshot: modelSnapshot, to: encoder, transparentDepthStencil: nil)
+        environment.drawOverlays(using: encoder, uniforms: uniforms, time: 12.5)
+        encoder.endEncoding()
+
+        commandBuffer.commit()
+        await commandBuffer.completed()
+        #expect(commandBuffer.error == nil)
+    }
+}
+
+extension SnapshotBuilderTests {
+    private func makeRainTestSnapshot(device: MTLDevice, mainLibrary: MTLLibrary) async throws -> RenderSnapshot {
         let modelVertexDesc = MTLVertexDescriptor()
         modelVertexDesc.attributes[0].format = .float3
         modelVertexDesc.attributes[0].offset = 0
@@ -381,7 +407,7 @@ struct SnapshotBuilderTests {
             indexBuffer: try #require(device.makeBuffer(bytes: modelIndices, length: MemoryLayout<UInt16>.stride * modelIndices.count)),
             vertexDescriptor: modelVertexDesc
         )
-        let modelSnapshot = SnapshotBuilder.build(
+        return SnapshotBuilder.build(
             geometry: modelGeometry,
             resources: .init(
                 pipeline: modelPipeline,
@@ -394,27 +420,6 @@ struct SnapshotBuilderTests {
             drawableSize: CGSize(width: 128, height: 128),
             modelTextureEnabled: false
         )
-
-        let commandQueue = try #require(device.makeCommandQueue())
-        let commandBuffer = try #require(commandQueue.makeCommandBuffer())
-        environment.encodeShadows(using: commandBuffer, snapshot: modelSnapshot)
-        let encoder = try #require(commandBuffer.makeRenderCommandEncoder(descriptor: pass))
-
-        let uniforms = modelSnapshot.uniforms
-        environment.encodeSharedParameters(to: encoder, viewMatrix: uniforms.viewMatrix, time: 12.5)
-        environment.drawBackground(using: encoder, uniforms: uniforms)
-        encoder.setRenderPipelineState(modelSnapshot.pipeline)
-        encoder.setDepthStencilState(modelSnapshot.depthStencil)
-        encoder.setVertexBuffer(modelSnapshot.vertexBuffer, offset: modelSnapshot.vertexBufferOffset, index: BufferIndex.vertices)
-        var vertexUniforms = uniforms
-        encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<Uniforms>.stride, index: BufferIndex.uniforms)
-        GeometryDrawEncoder.draw(snapshot: modelSnapshot, to: encoder, transparentDepthStencil: nil)
-        environment.drawOverlays(using: encoder, uniforms: uniforms, time: 12.5)
-        encoder.endEncoding()
-
-        commandBuffer.commit()
-        await commandBuffer.completed()
-        #expect(commandBuffer.error == nil)
     }
 
     private func makeGeometry(device: MTLDevice) throws -> GeometrySource {

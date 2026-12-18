@@ -33,12 +33,12 @@ final class CubeGeometry: GeometrySource {
         let s = size / 2
 
         let positions: [SIMD3<Float>] = [
-            [-s, -s,  s], [ s, -s,  s], [ s,  s,  s], [-s,  s,  s], // Front
-            [-s, -s, -s], [ s, -s, -s], [ s,  s, -s], [-s,  s, -s], // Back
-            [-s, -s, -s], [-s, -s,  s], [-s,  s,  s], [-s,  s, -s], // Left
-            [ s, -s, -s], [ s, -s,  s], [ s,  s,  s], [ s,  s, -s], // Right
-            [-s,  s, -s], [ s,  s, -s], [ s,  s,  s], [-s,  s,  s], // Top
-            [-s, -s, -s], [ s, -s, -s], [ s, -s,  s], [-s, -s,  s]  // Bottom
+            [-s, -s, s], [ s, -s, s], [ s, s, s], [-s, s, s], // Front
+            [-s, -s, -s], [ s, -s, -s], [ s, s, -s], [-s, s, -s], // Back
+            [-s, -s, -s], [-s, -s, s], [-s, s, s], [-s, s, -s], // Left
+            [ s, -s, -s], [ s, -s, s], [ s, s, s], [ s, s, -s], // Right
+            [-s, s, -s], [ s, s, -s], [ s, s, s], [-s, s, s], // Top
+            [-s, -s, -s], [ s, -s, -s], [ s, -s, s], [-s, -s, s]  // Bottom
         ]
 
         let faceColors: [SIMD3<Float>] = [

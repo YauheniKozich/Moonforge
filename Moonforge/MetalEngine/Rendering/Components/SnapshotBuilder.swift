@@ -11,12 +11,12 @@ import simd
 // MARK: - Snapshot Builder
 
 /// Pure value-type builder for creating RenderSnapshot instances.
-/// 
+///
 /// This is the core of the "double buffering" approach:
 /// - Main thread mutates state (camera, rotation, etc.)
 /// - Render thread reads immutable snapshot copies
 /// - No data races, no locks needed during rendering
-/// 
+///
 /// Thread safety:
 /// - This struct is stateless — all methods are pure functions
 /// - Safe to call from any thread
@@ -52,7 +52,8 @@ struct SnapshotBuilder {
            let bounds = geometry.boundsSize, drawableSize.width > 0, drawableSize.height > 0 {
             let aspect = Float(drawableSize.width / drawableSize.height)
             let tangent = tan(MetalConfiguration.Geometry.fieldOfView * 0.5)
-            let fitDistance = (max(bounds.y * 0.5 / tangent, bounds.x * 0.5 / (tangent * aspect)) + bounds.z * 0.5) * MetalConfiguration.Camera.viewportFitPadding
+            let planarDistance = max(bounds.y * 0.5 / tangent, bounds.x * 0.5 / (tangent * aspect))
+            let fitDistance = (planarDistance + bounds.z * 0.5) * MetalConfiguration.Camera.viewportFitPadding
             let referenceDistance = MetalConfiguration.Geometry.cameraDistance
             // Fit the initial frame to the viewport while preserving the user's relative zoom.
             fittedCamera.distance *= max(1, fitDistance / referenceDistance)

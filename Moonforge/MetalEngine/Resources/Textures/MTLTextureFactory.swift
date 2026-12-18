@@ -154,7 +154,11 @@ final class MTLTextureFactory: TextureFactory {
             bytesPerRow: bytesPerRow
         )
 
-        // Populate every level before publication; sampling may select any mip.
+        populateMipmaps(of: texture, size: size, pixelData: pixelData, bytesPerPixel: bytesPerPixel)
+        return texture
+    }
+
+    private func populateMipmaps(of texture: MTLTexture, size: Int, pixelData: [UInt8], bytesPerPixel: Int) {
         // Average the previous level, including all edge pixels for odd sizes.
         var previousSize = size
         var previousPixels = pixelData
@@ -188,8 +192,6 @@ final class MTLTextureFactory: TextureFactory {
             previousSize = levelSize
             previousPixels = pixels
         }
-
-        return texture
     }
 }
 

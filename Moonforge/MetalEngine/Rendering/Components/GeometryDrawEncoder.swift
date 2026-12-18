@@ -78,47 +78,6 @@ enum GeometryDrawEncoder {
         uniforms: Uniforms,
         transparentDepthStencil: MTLDepthStencilState?
     ) {
-        func drawSubmesh(_ submesh: SubmeshSnapshot, alphaPass: UInt32) {
-            encoder.setVertexBuffer(
-                submesh.vertexBuffer,
-                offset: submesh.vertexBufferOffset,
-                index: BufferIndex.vertices
-            )
-
-            var modelParams = ModelParams(
-                useBaseColorTexture: submesh.useBaseColorTexture ? 1 : 0,
-                useNormalTexture: submesh.normalTexture != nil ? 1 : 0,
-                useRoughnessTexture: submesh.roughnessTexture != nil ? 1 : 0,
-                useMetallicTexture: submesh.metallicTexture != nil ? 1 : 0,
-                useEmissiveTexture: submesh.emissiveTexture != nil ? 1 : 0,
-                alphaPass: alphaPass,
-                padding1: 0,
-                padding2: 0,
-                baseColorFactor: submesh.baseColor,
-                emissiveFactor: submesh.emissiveColor,
-                roughnessFactor: submesh.roughness,
-                metallicFactor: submesh.metallic,
-                padding3: .zero
-            )
-            encoder.setFragmentBytes(
-                &modelParams,
-                length: MemoryLayout<ModelParams>.stride,
-                index: BufferIndex.modelParams
-            )
-            encoder.setFragmentTexture(submesh.baseColorTexture, index: 0)
-            encoder.setFragmentTexture(submesh.normalTexture, index: 1)
-            encoder.setFragmentTexture(submesh.roughnessTexture, index: 2)
-            encoder.setFragmentTexture(submesh.metallicTexture, index: 3)
-            encoder.setFragmentTexture(submesh.emissiveTexture, index: 4)
-            encoder.drawIndexedPrimitives(
-                type: submesh.primitiveType,
-                indexCount: submesh.indexCount,
-                indexType: submesh.indexType,
-                indexBuffer: submesh.indexBuffer,
-                indexBufferOffset: submesh.indexBufferOffset
-            )
-        }
-
         for submesh in submeshes {
             let hasActiveBaseColorTexture = submesh.useBaseColorTexture
                 && (submesh.baseColorTexture?.width ?? 0) > 0
@@ -127,7 +86,7 @@ enum GeometryDrawEncoder {
                 hasActiveBaseColorTexture: hasActiveBaseColorTexture
             )
             if colorPass.drawsOpaque {
-                drawSubmesh(submesh, alphaPass: 1)
+                drawSubmesh(submesh, alphaPass: 1, to: encoder)
             }
         }
 
@@ -148,8 +107,49 @@ enum GeometryDrawEncoder {
             }
         )
         for entry in transparentSubmeshes {
-            drawSubmesh(submeshes[entry.index], alphaPass: 2)
+            drawSubmesh(submeshes[entry.index], alphaPass: 2, to: encoder)
         }
+    }
+
+    private static func drawSubmesh(_ submesh: SubmeshSnapshot, alphaPass: UInt32, to encoder: MTLRenderCommandEncoder) {
+        encoder.setVertexBuffer(
+            submesh.vertexBuffer,
+            offset: submesh.vertexBufferOffset,
+            index: BufferIndex.vertices
+        )
+
+        var modelParams = ModelParams(
+            useBaseColorTexture: submesh.useBaseColorTexture ? 1 : 0,
+            useNormalTexture: submesh.normalTexture != nil ? 1 : 0,
+            useRoughnessTexture: submesh.roughnessTexture != nil ? 1 : 0,
+            useMetallicTexture: submesh.metallicTexture != nil ? 1 : 0,
+            useEmissiveTexture: submesh.emissiveTexture != nil ? 1 : 0,
+            alphaPass: alphaPass,
+            padding1: 0,
+            padding2: 0,
+            baseColorFactor: submesh.baseColor,
+            emissiveFactor: submesh.emissiveColor,
+            roughnessFactor: submesh.roughness,
+            metallicFactor: submesh.metallic,
+            padding3: .zero
+        )
+        encoder.setFragmentBytes(
+            &modelParams,
+            length: MemoryLayout<ModelParams>.stride,
+            index: BufferIndex.modelParams
+        )
+        encoder.setFragmentTexture(submesh.baseColorTexture, index: 0)
+        encoder.setFragmentTexture(submesh.normalTexture, index: 1)
+        encoder.setFragmentTexture(submesh.roughnessTexture, index: 2)
+        encoder.setFragmentTexture(submesh.metallicTexture, index: 3)
+        encoder.setFragmentTexture(submesh.emissiveTexture, index: 4)
+        encoder.drawIndexedPrimitives(
+            type: submesh.primitiveType,
+            indexCount: submesh.indexCount,
+            indexType: submesh.indexType,
+            indexBuffer: submesh.indexBuffer,
+            indexBufferOffset: submesh.indexBufferOffset
+        )
     }
 
     private static func drawProceduralGeometry(

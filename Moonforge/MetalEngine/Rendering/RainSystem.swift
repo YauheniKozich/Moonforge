@@ -27,29 +27,7 @@ final class RainSystem: @unchecked Sendable {
         depthMap.label = "Rain depth map"
         depthTexture = depthMap
 
-        let wind = MetalConfiguration.Rain.windVelocityXZ
-        let rainTravelDir = simd_normalize(SIMD3<Float>(wind.x, -MetalConfiguration.Rain.meanFallSpeed, wind.y))
-        let rainBack = -rainTravelDir
-        let rainRefUp = SIMD3<Float>(0, 0, -1)
-        let rainRight = simd_normalize(simd_cross(rainRefUp, rainBack))
-        let rainUp = simd_cross(rainBack, rainRight)
-        let rainEye = rainBack * MetalConfiguration.Rain.depthEyeDistance
-        let rainView = simd_float4x4(columns: (
-            SIMD4<Float>(rainRight.x, rainUp.x, rainBack.x, 0),
-            SIMD4<Float>(rainRight.y, rainUp.y, rainBack.y, 0),
-            SIMD4<Float>(rainRight.z, rainUp.z, rainBack.z, 0),
-            SIMD4<Float>(-simd_dot(rainRight, rainEye), -simd_dot(rainUp, rainEye), -simd_dot(rainBack, rainEye), 1)
-        ))
-        let rainScale: Float = 1.0 / MetalConfiguration.Rain.depthOrthoHalfExtent
-        let rainNear = MetalConfiguration.Rain.depthNearZ
-        let rainFar = MetalConfiguration.Rain.depthFarZ
-        let rainProjection = simd_float4x4(columns: (
-            SIMD4<Float>(rainScale, 0, 0, 0),
-            SIMD4<Float>(0, rainScale, 0, 0),
-            SIMD4<Float>(0, 0, -1.0 / (rainFar - rainNear), 0),
-            SIMD4<Float>(0, 0, -rainNear / (rainFar - rainNear), 1)
-        ))
-        matrix = rainProjection * rainView
+        matrix = Self.makeRainMatrix()
 
         func makePremultipliedPipeline(vertex: String, fragment: String) throws -> MTLRenderPipelineState {
             guard let vertexFunction = library.makeFunction(name: vertex),
@@ -78,6 +56,32 @@ final class RainSystem: @unchecked Sendable {
             vertex: MetalConfiguration.Shaders.rainSplashVertex,
             fragment: MetalConfiguration.Shaders.rainSplashFragment
         )
+    }
+
+    private static func makeRainMatrix() -> simd_float4x4 {
+        let wind = MetalConfiguration.Rain.windVelocityXZ
+        let rainTravelDir = simd_normalize(SIMD3<Float>(wind.x, -MetalConfiguration.Rain.meanFallSpeed, wind.y))
+        let rainBack = -rainTravelDir
+        let rainRefUp = SIMD3<Float>(0, 0, -1)
+        let rainRight = simd_normalize(simd_cross(rainRefUp, rainBack))
+        let rainUp = simd_cross(rainBack, rainRight)
+        let rainEye = rainBack * MetalConfiguration.Rain.depthEyeDistance
+        let rainView = simd_float4x4(columns: (
+            SIMD4<Float>(rainRight.x, rainUp.x, rainBack.x, 0),
+            SIMD4<Float>(rainRight.y, rainUp.y, rainBack.y, 0),
+            SIMD4<Float>(rainRight.z, rainUp.z, rainBack.z, 0),
+            SIMD4<Float>(-simd_dot(rainRight, rainEye), -simd_dot(rainUp, rainEye), -simd_dot(rainBack, rainEye), 1)
+        ))
+        let rainScale: Float = 1.0 / MetalConfiguration.Rain.depthOrthoHalfExtent
+        let rainNear = MetalConfiguration.Rain.depthNearZ
+        let rainFar = MetalConfiguration.Rain.depthFarZ
+        let rainProjection = simd_float4x4(columns: (
+            SIMD4<Float>(rainScale, 0, 0, 0),
+            SIMD4<Float>(0, rainScale, 0, 0),
+            SIMD4<Float>(0, 0, -1.0 / (rainFar - rainNear), 0),
+            SIMD4<Float>(0, 0, -rainNear / (rainFar - rainNear), 1)
+        ))
+        return rainProjection * rainView
     }
 
     func encodeSharedParameters(to encoder: MTLRenderCommandEncoder) {

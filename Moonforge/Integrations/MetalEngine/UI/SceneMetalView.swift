@@ -166,7 +166,8 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
     weak var interactionView: InteractionCaptureView?
 
     private weak var renderer: MetalRenderable?
-    private var metalViewDelegate: MTKViewDelegate?
+    // MTKView holds its delegate weakly. Keep the rendering bridge alive until cleanup.
+    private var renderingBridge: MTKViewDelegate?
     private let onError: ((Error) -> Void)?
 
     init(
@@ -190,7 +191,7 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
             if let viewRenderer = renderer as? any MetalViewRendering {
                 let delegate = viewRenderer.makeViewDelegate()
                 mtkView.delegate = delegate
-                metalViewDelegate = delegate as? MetalViewDelegate
+                renderingBridge = delegate
             }
         } catch {
             // Defer observation changes until SwiftUI has finished updating the view.
@@ -215,7 +216,7 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
         renderer = nil
         metalView = nil
         interactionView = nil
-        metalViewDelegate = nil
+        renderingBridge = nil
     }
 
     @objc
@@ -261,8 +262,10 @@ final class GestureCoordinator: NSObject, UIGestureRecognizerDelegate {
             let scale = max(0.01, Float(gesture.scale))
             cameraController.applyPinch(scale: scale)
             gesture.scale = 1.0
+
         case .ended, .cancelled, .failed:
             gesture.scale = 1.0
+
         default:
             break
         }

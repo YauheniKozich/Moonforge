@@ -3,10 +3,10 @@ import Metal
 // MARK: - Pipeline Descriptor Factory
 
 /// Factory for creating MTLRenderPipelineDescriptor instances.
-/// 
+///
 /// This factory encapsulates the boilerplate of pipeline descriptor creation,
 /// making PipelineManager cleaner and easier to test.
-/// 
+///
 /// Thread safety:
 /// - This is a stateless struct — all methods are pure functions
 /// - Safe to call from any thread
@@ -24,7 +24,6 @@ import Metal
 /// let pipeline = try device.makeRenderPipelineState(descriptor: descriptor)
 /// ```
 struct PipelineDescriptorFactory {
-
     /// Создать render pipeline descriptor
     static func makeRenderPipelineDescriptor(
         vertexFunction: MTLFunction,

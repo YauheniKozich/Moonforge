@@ -47,25 +47,25 @@ struct ShadowVertexLayout: Hashable, Sendable {
 /// @unchecked Sendable: MTL-ресурсы потокобезопасны для чтения,
 /// но Swift Concurrency об этом не знает.
 struct RenderSnapshot: @unchecked Sendable {
-    let rotation:     SIMD3<Float>
-    let uniforms:     Uniforms
-    let pipeline:     MTLRenderPipelineState
+    let rotation: SIMD3<Float>
+    let uniforms: Uniforms
+    let pipeline: MTLRenderPipelineState
     let depthStencil: MTLDepthStencilState
     let vertexBuffer: MTLBuffer
     let vertexBufferOffset: Int
     let indexBufferOffset: Int
     let shadowVertexLayout: ShadowVertexLayout?
-    let sampler:      MTLSamplerState?
+    let sampler: MTLSamplerState?
 
     /// Массив submeshes для multi-pass рендеринга
     /// Если пустой — используется legacy режим с одним indexBuffer/texture
     let submeshes: [SubmeshSnapshot]
 
     // Legacy поля для обратной совместимости (если submeshes пуст)
-    let indexBuffer:  MTLBuffer
-    let indexCount:   Int
-    let indexType:    MTLIndexType
+    let indexBuffer: MTLBuffer
+    let indexCount: Int
+    let indexType: MTLIndexType
     let primitiveType: MTLPrimitiveType
-    let texture:      MTLTexture?
-    let useTexture:   Bool
+    let texture: MTLTexture?
+    let useTexture: Bool
 }

@@ -23,12 +23,16 @@ enum AppError: LocalizedError {
         switch self {
         case .metalNotSupported:
             return "Metal is not supported on this device"
+
         case .commandQueueCreationFailed:
             return "Failed to create command queue"
+
         case .rendererSetupFailed(let error):
             return "Renderer setup failed: \(error.localizedDescription)"
+
         case .textureLoadingFailed:
             return "Failed to load texture"
+
         case .unknown(let error):
             return "Unknown error: \(error.localizedDescription)"
         }
@@ -40,10 +44,13 @@ enum AppError: LocalizedError {
         switch self {
         case .metalNotSupported:
             return "This app requires a device with Metal support"
+
         case .commandQueueCreationFailed, .rendererSetupFailed:
             return "Try restarting the app"
+
         case .textureLoadingFailed:
             return "The app will use a fallback texture"
+
         default:
             return nil
         }
@@ -55,8 +62,10 @@ enum AppError: LocalizedError {
         switch self {
         case .textureLoadingFailed:
             return true  // Can use fallback texture
+
         case .metalNotSupported:
             return false  // Cannot recover
+
         default:
             return true  // Most errors are recoverable
         }

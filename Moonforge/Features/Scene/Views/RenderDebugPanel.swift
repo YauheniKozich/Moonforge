@@ -43,20 +43,20 @@ struct RenderDebugPanel: View {
                     .font(.system(.caption, design: .rounded))
                     .foregroundStyle(.white.opacity(0.9))
 
-                debugRow(label: "FPS",      value: fps.map { String(format: "%.1f", $0) } ?? "-")
-                debugRow(label: "Session",  value: info.map { String($0.sessionId.prefix(8)) } ?? "-")
+                debugRow(label: "FPS", value: fps.map { String(format: "%.1f", $0) } ?? "-")
+                debugRow(label: "Session", value: info.map { String($0.sessionId.prefix(8)) } ?? "-")
                 debugRow(label: "Geometry", value: info?.geometryName ?? "-",
                          tint: info != nil ? .green : nil,
                          underline: info != nil)
                 debugRow(label: "Pipelines", value: info.map { String($0.pipelineCacheCount) } ?? "-")
-                debugRow(label: "Snapshot",  value: info.map { $0.snapshotReady ? "ready" : "waiting" } ?? "-")
-                debugRow(label: "Texture",   value: info.map { $0.textureReady ? "ready" : "none" } ?? "-")
+                debugRow(label: "Snapshot", value: info.map { $0.snapshotReady ? "ready" : "waiting" } ?? "-")
+                debugRow(label: "Texture", value: info.map { $0.textureReady ? "ready" : "none" } ?? "-")
                 debugRow(label: "Model",
                          value: info.map { $0.modelStatus.rawValue } ?? "-",
-                         tint:  info.map { statusColor($0.modelStatus) })
+                         tint: info.map { statusColor($0.modelStatus) })
                 debugRow(label: "Submeshes",
                          value: info.map { "\($0.submeshCount) (\($0.texturedSubmeshCount) textured)" } ?? "-",
-                         tint:  info.map { $0.submeshCount > 0 ? .cyan : .white.opacity(0.7) })
+                         tint: info.map { $0.submeshCount > 0 ? .cyan : .white.opacity(0.7) })
                 debugRow(label: "CamZ",
                          value: info.map { String(format: "%.2f", $0.cameraDistance) } ?? "-")
                 if let onToggleModelTexture {

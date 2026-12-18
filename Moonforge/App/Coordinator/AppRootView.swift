@@ -31,10 +31,12 @@ struct AppRootView: View {
                     SettingsView(viewModel: settingsViewModel)
                         .toolbar(.visible, for: .navigationBar)
                         .statusBarHidden(false)
+
                 case .about:
                     AboutView(viewModel: aboutViewModelFactory())
                         .toolbar(.visible, for: .navigationBar)
                         .statusBarHidden(false)
+
                 case .error(let message):
                     RecoverableErrorView(message: message)
                         .toolbar(.visible, for: .navigationBar)
