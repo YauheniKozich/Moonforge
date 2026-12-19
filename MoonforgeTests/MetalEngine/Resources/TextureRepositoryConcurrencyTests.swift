@@ -31,10 +31,12 @@ struct TextureRepositoryConcurrencyTests {
         private var startedContinuation: CheckedContinuation<Void, Never>?
         private var proceedContinuation: CheckedContinuation<Void, Never>?
         private var hasStarted = false
+        private let failFirst: Bool
         nonisolated let texture: MTLTexture
 
-        init(texture: MTLTexture) {
+        init(texture: MTLTexture, failFirst: Bool = false) {
             self.texture = texture
+            self.failFirst = failFirst
         }
 
         func waitForLoadToStart() async {
@@ -51,13 +53,14 @@ struct TextureRepositoryConcurrencyTests {
         }
 
         func load(from url: URL) async throws -> MTLTexture {
+            if hasStarted { return texture }
             await signalStartedAndAwaitProceed()
+            if failFirst { throw CocoaError(.fileReadCorruptFile) }
             return texture
         }
 
         func load(named name: String, bundle: Bundle) async throws -> MTLTexture {
-            await signalStartedAndAwaitProceed()
-            return texture
+            try await load(from: bundle.bundleURL)
         }
 
         private func signalStartedAndAwaitProceed() async {
@@ -72,7 +75,86 @@ struct TextureRepositoryConcurrencyTests {
         }
     }
 
+    private struct FailingLoader: TextureLoading {
+        let cancelled: Bool
+
+        func load(from url: URL) async throws -> MTLTexture {
+            if cancelled { throw CancellationError() }
+            throw CocoaError(.fileReadCorruptFile)
+        }
+
+        func load(named name: String, bundle: Bundle) async throws -> MTLTexture {
+            try await load(from: bundle.bundleURL)
+        }
+    }
+
+    private func makeRepository(device: MTLDevice, cache: TextureCache, cancelled: Bool) -> TextureRepository {
+        TextureRepository(
+            loader: FailingLoader(cancelled: cancelled),
+            cache: AnyTextureCache(cache),
+            factory: MTLTextureFactory(device: device),
+            logger: AppMetalLogger { _, _ in },
+            textureName: "MissingTestTexture",
+            textureExtension: "png"
+        )
+    }
+
+    @Test
+    func testLateFailureCannotReplaceSuccessfulTexture() async throws {
+        let (device, texture) = try makeFixture()
+        let loader = MockControllableLoader(texture: texture, failFirst: true)
+        let cache = TextureCache(capacity: 2)
+        let repository = TextureRepository(
+            loader: loader, cache: AnyTextureCache(cache),
+            factory: MTLTextureFactory(device: device), logger: TestMetalLogger()
+        )
+        let first = Task { await repository.loadTexture() === texture }
+        await loader.waitForLoadToStart()
+        let second = await repository.loadTexture()
+        await loader.allowLoadToProceed()
+        #expect(await first.value)
+        #expect(second === texture)
+        #expect(repository.texture === texture)
+        #expect(!repository.isFallbackTexture)
+        #expect(cache.count == 1)
+    }
+
     // MARK: - Tests
+
+    @Test
+    func testMissingTextureUsesFallback() async throws {
+        let (device, _) = try makeFixture()
+        let cache = TextureCache(capacity: 2)
+        let repository = makeRepository(device: device, cache: cache, cancelled: false)
+        let bundled = await repository.hasBundledTexture
+        #expect(!bundled)
+        let texture = await repository.loadTexture()
+        #expect(texture != nil)
+        #expect(repository.isFallbackTexture)
+        #expect(cache.count == 1)
+    }
+
+    @Test
+    func testCancelledLoadLeavesCacheEmpty() async throws {
+        let (device, _) = try makeFixture()
+        let cache = TextureCache(capacity: 2)
+        let repository = makeRepository(device: device, cache: cache, cancelled: true)
+        let texture = await repository.loadTexture()
+        #expect(texture == nil)
+        #expect(!repository.isFallbackTexture)
+        #expect(cache.isEmpty)
+    }
+
+    @Test
+    func testCachedTextureBypassesFailingLoader() async throws {
+        let (device, cached) = try makeFixture()
+        let cache = TextureCache(capacity: 2)
+        cache.set("asset:\(Bundle.main.bundleURL.absoluteString):MissingTestTexture", texture: cached)
+        let repository = makeRepository(device: device, cache: cache, cancelled: false)
+        let texture = await repository.loadTexture()
+        #expect(texture === cached)
+        #expect(!repository.isFallbackTexture)
+    }
 
     @Test
     func testStaleTextureNotResurrectedAfterCleanup() async throws {

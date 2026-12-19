@@ -13,8 +13,15 @@ import MetalKit
 @MainActor
 protocol MetalRendererDelegate: AnyObject {
     func renderer(_ renderer: MetalRenderable, didFailWithError error: Error)
+    func renderer(_ renderer: MetalRenderable, didFailGeometryWithError error: Error)
     func renderer(_ renderer: MetalRenderable, didUpdateFPS fps: Double)
     func renderer(_ renderer: MetalRenderable, didChangeLoadingState isLoading: Bool)
+}
+
+extension MetalRendererDelegate {
+    func renderer(_ renderer: MetalRenderable, didFailGeometryWithError error: Error) {
+        self.renderer(renderer, didFailWithError: error)
+    }
 }
 
 // MARK: - Renderer Protocol

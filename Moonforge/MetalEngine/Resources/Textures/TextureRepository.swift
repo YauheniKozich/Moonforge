@@ -9,6 +9,9 @@
 @preconcurrency import Metal
 import MetalKit
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Texture Repository
 
@@ -41,7 +44,7 @@ import os
 /// // Синхронный доступ
 /// let texture = repo.texture
 /// ```
-final class TextureRepository: @unchecked Sendable {
+final class TextureRepository: Sendable {
     private let loader: TextureLoading
     private let cache: StringTextureCaching
     private let factory: TextureFactory
@@ -60,13 +63,11 @@ final class TextureRepository: @unchecked Sendable {
     // Publication and cleanup use the same lock so an old load cannot restore cleared resources.
     private let stateLock = OSAllocatedUnfairLock<State>(uncheckedState: State())
     var texture: MTLTexture? {
-        get { stateLock.withLockUnchecked { $0.texture } }
-        set { stateLock.withLockUnchecked { $0.texture = newValue } }
+        stateLock.withLockUnchecked { $0.texture }
     }
 
     var isFallbackTexture: Bool {
-        get { stateLock.withLockUnchecked { $0.isFallbackTexture } }
-        set { stateLock.withLockUnchecked { $0.isFallbackTexture = newValue } }
+        stateLock.withLockUnchecked { $0.isFallbackTexture }
     }
 
     // MARK: - Initialization
@@ -120,6 +121,16 @@ final class TextureRepository: @unchecked Sendable {
             ?? bundle.url(forResource: textureName, withExtension: textureExtension, subdirectory: "Textures")
     }
 
+    @MainActor
+    var hasBundledTexture: Bool {
+        if resourceURL != nil { return true }
+        #if canImport(UIKit)
+        return UIImage(named: textureName, in: bundle, compatibleWith: nil) != nil
+        #else
+        return false
+        #endif
+    }
+
     private var resourceKey: String {
         resourceURL?.absoluteString ?? "asset:\(bundle.bundleURL.absoluteString):\(textureName)"
     }
@@ -149,6 +160,9 @@ final class TextureRepository: @unchecked Sendable {
 
     private func fallback(generation: UInt64) -> MTLTexture? {
         guard !Task.isCancelled else { return nil }
+        let current = stateLock.withLockUnchecked { $0 }
+        guard current.generation == generation else { return nil }
+        if let texture = current.texture { return texture }
         let key = "fallback:\(resourceKey)"
         let texture = cache.get(key) ?? factory.createFallback(size: MetalConfiguration.Performance.textureSize)
         return publish(texture, isFallback: true, generation: generation, key: key)
@@ -157,9 +171,11 @@ final class TextureRepository: @unchecked Sendable {
     private func publish(_ texture: MTLTexture?, isFallback: Bool, generation: UInt64, key: String) -> MTLTexture? {
         stateLock.withLockUnchecked { state in
             guard !Task.isCancelled, state.generation == generation else { return nil }
+            // A successful load can finish while the fallback is being created.
+            if isFallback, let existing = state.texture { return existing }
             if let texture { cache.set(key, texture: texture) }
             state.texture = texture
-            state.isFallbackTexture = isFallback
+            state.isFallbackTexture = isFallback && texture != nil
             return texture
         }
     }

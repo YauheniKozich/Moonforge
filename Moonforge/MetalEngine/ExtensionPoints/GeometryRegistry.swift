@@ -1,3 +1,4 @@
+import Foundation
 import Metal
 
 // MARK: - Geometry Registry
@@ -78,13 +79,15 @@ final class GeometryRegistry {
 
 // MARK: - Geometry Registry Error
 
-enum GeometryRegistryError: Error, CustomStringConvertible {
+enum GeometryRegistryError: LocalizedError, CustomStringConvertible {
     case notFound(String)
+
+    var errorDescription: String? { description }
 
     var description: String {
         switch self {
         case .notFound(let name):
-            return "Geometry not registered: \(name)"
+            return String(localized: "Geometry '\(name)' was not found")
         }
     }
 }

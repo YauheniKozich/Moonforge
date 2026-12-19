@@ -17,7 +17,6 @@ import os
 final class SceneRenderer: BaseRenderer {
     private(set) var initialGeometryName: String?
     private var isEnvironmentLoading = false
-    private nonisolated let isEnvironmentReadyLock = OSAllocatedUnfairLock<Bool>(initialState: false)
     private nonisolated let environmentTaskLock = OSAllocatedUnfairLock<(task: Task<Void, Never>?, generation: UInt64)>(
         initialState: (nil, 0)
     )
@@ -48,11 +47,11 @@ final class SceneRenderer: BaseRenderer {
     }
 
     override func setup(metalView: MTKView) throws {
+        attachEnvironment(nil)
         try super.setup(metalView: metalView)
         guard let library = shaderLibrary else {
             throw MetalError.libraryCreationFailed
         }
-        isEnvironmentReadyLock.withLock { $0 = false }
         isEnvironmentLoading = true
         startEnvironmentLoad(
             library: library,
@@ -68,18 +67,12 @@ final class SceneRenderer: BaseRenderer {
         }
     }
 
-    override nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
-        guard isEnvironmentReadyLock.withLock({ $0 }) else { return }
-        super.draw(drawable: drawable, renderPassDescriptor: renderPassDescriptor)
-    }
-
     override func didCleanup() {
         isEnvironmentLoading = false
         super.didCleanup()
     }
 
     override nonisolated func cleanup() {
-        isEnvironmentReadyLock.withLock { $0 = false }
         environmentTaskLock.withLock { state in
             state.task?.cancel()
             state.task = nil
@@ -137,7 +130,7 @@ final class SceneRenderer: BaseRenderer {
                     return
                 }
                 self.finishEnvironmentLoad(generation: envGeneration)
-                self.logMessage("GothicEnvironment preparation failed: \(error.localizedDescription)", level: .error)
+                self.logMessage("GothicEnvironment preparation failed: \(error)", level: .error)
                 self.delegate?.renderer(self, didFailWithError: error)
             }
         }
@@ -152,7 +145,6 @@ final class SceneRenderer: BaseRenderer {
     }
 
     private func finishEnvironmentLoad(generation: UInt64) {
-        isEnvironmentReadyLock.withLock { $0 = true }
         isEnvironmentLoading = false
         environmentTaskLock.withLock { state in
             if state.generation == generation {

@@ -6,7 +6,6 @@
 //
 
 import Foundation
-import QuartzCore
 import Testing
 @testable import Moonforge
 
@@ -27,28 +26,15 @@ struct RenderTimingComponentTests {
     @Test
     func testDeltaTimeUpdates() {
         let timing = RenderTimingComponent()
-        _ = timing.update() // First call initializes
-
-        Thread.sleep(forTimeInterval: 0.016) // ~60 FPS
-
-        let deltaTime = timing.update()
-
-        #expect(deltaTime >= 0.015)
-        #expect(deltaTime <= 0.025)
+        _ = timing.updateFrame(at: 0)
+        #expect(timing.updateFrame(at: 0.016).deltaTime == 0.016)
     }
 
     @Test
     func testDeltaTimeCapsAtMax() {
         let timing = RenderTimingComponent()
-        _ = timing.update() // First call initializes
-
-        Thread.sleep(forTimeInterval: 0.5) // Long delay
-
-        let deltaTime = timing.update()
-
-        // Should be capped at 2x target frame time
-        let maxDelta = MetalConfiguration.Performance.targetFrameTime * 2
-        #expect(deltaTime <= maxDelta + 0.001)
+        _ = timing.updateFrame(at: 0)
+        #expect(timing.updateFrame(at: 0.5).deltaTime == MetalConfiguration.Performance.targetFrameTime * 2)
     }
 
     // MARK: - FPS
@@ -56,65 +42,31 @@ struct RenderTimingComponentTests {
     @Test
     func testFPSUpdates() {
         let timing = RenderTimingComponent()
-        // Initial FPS should be 0
         #expect(timing.currentFPS == 0)
-
-        // Update multiple times over 1 second with realistic frame timing
-        let startTime = CACurrentMediaTime()
-        while CACurrentMediaTime() - startTime < 1.1 {
-            _ = timing.update()
-            Thread.sleep(forTimeInterval: 0.01)
+        for frame in 0...60 {
+            _ = timing.updateFrame(at: Double(frame) / 60)
         }
-
-        // FPS should now be updated
-        let fps = timing.currentFPS
-        #expect(fps > 0)
-        #expect(fps <= 300) // Reasonable upper bound
+        #expect(timing.currentFPS == 60)
     }
 
     @Test
     func testUpdateFrameEmitsFPSOnlyWhenIntervalElapses() {
         let timing = RenderTimingComponent()
-        let initial = timing.updateFrame()
-        #expect(initial.updatedFPS == nil)
-
-        let immediate = timing.updateFrame()
-        #expect(immediate.updatedFPS == nil)
-
-        var emittedFPS: [Double] = []
-        let startTime = CACurrentMediaTime()
-        while CACurrentMediaTime() - startTime < 1.1 {
-            let result = timing.updateFrame()
-            if let fps = result.updatedFPS {
-                emittedFPS.append(fps)
-            }
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-
-        #expect(emittedFPS.count == 1)
-        #expect(abs((emittedFPS.first ?? 0) - timing.currentFPS) <= 0.0001)
+        #expect(timing.updateFrame(at: 0).updatedFPS == nil)
+        #expect(timing.updateFrame(at: 0.999).updatedFPS == nil)
+        #expect(timing.updateFrame(at: 1).updatedFPS == 2)
+        #expect(timing.updateFrame(at: 1.001).updatedFPS == nil)
+        #expect(timing.currentFPS == 2)
     }
 
     @Test
-    func testCustomFPSUpdateIntervalEmitsMultipleRealTimeUpdates() {
-        let timing = RenderTimingComponent(
-            targetFrameTime: MetalConfiguration.Performance.targetFrameTime,
-            fpsUpdateInterval: 0.25
-        )
-        _ = timing.updateFrame()
-
-        var emittedFPS: [Double] = []
-        let startTime = CACurrentMediaTime()
-        while CACurrentMediaTime() - startTime < 0.6 {
-            let result = timing.updateFrame()
-            if let fps = result.updatedFPS {
-                emittedFPS.append(fps)
-            }
-            Thread.sleep(forTimeInterval: 0.008)
-        }
-
-        #expect(emittedFPS.count >= 2)
-        #expect(timing.currentFPS > 0)
+    func testCustomFPSUpdateIntervalEmitsMultipleUpdates() {
+        let timing = RenderTimingComponent(fpsUpdateInterval: 0.25)
+        _ = timing.updateFrame(at: 0)
+        #expect(timing.updateFrame(at: 0.125).updatedFPS == nil)
+        #expect(timing.updateFrame(at: 0.25).updatedFPS == 8)
+        #expect(timing.updateFrame(at: 0.5).updatedFPS == 4)
+        #expect(timing.currentFPS == 4)
     }
 
     // MARK: - Reset
@@ -122,9 +74,9 @@ struct RenderTimingComponentTests {
     @Test
     func testReset() {
         let timing = RenderTimingComponent()
-        _ = timing.update()
-        Thread.sleep(forTimeInterval: 0.1)
-        _ = timing.update()
+        _ = timing.updateFrame(at: 0)
+        _ = timing.updateFrame(at: 1)
+        #expect(timing.currentFPS == 1)
 
         timing.reset()
 

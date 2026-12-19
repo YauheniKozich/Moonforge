@@ -80,10 +80,10 @@ enum SceneServiceError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .componentNotAvailable(let component):
-            return "Required component '\(component)' is not available"
+            return String(localized: "Required component '\(component)' is not available")
 
         case .geometryNotFound(let name):
-            return "Geometry '\(name)' was not found"
+            return String(localized: "Geometry '\(name)' was not found")
         }
     }
 }

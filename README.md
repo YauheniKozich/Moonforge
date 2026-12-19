@@ -1,49 +1,33 @@
 # Moonforge
 
-Интерактивная 3D-сцена для iOS на **Metal, SwiftUI и Swift 6**. В сцене можно вращать камеру вокруг модели, менять расстояние жестом и следить за FPS прямо на экране сцены. Рендер поддерживает тени, дождь с картой глубины и рябью на воде, HDR, bloom и частицы.
+Интерактивная 3D-сцена для iOS на **Metal, SwiftUI и Swift 6**. По умолчанию открывается модель Sorceress из USDZ. Камера вращается вокруг модели, а расстояние до неё плавно меняется жестом масштабирования.
 
-<img src="docs/moonforge-simulator.jpg" width="300" alt="Moonforge на симуляторе iPhone: трёхмерная сцена с моделью Sorceress, тенями и частицами" />
+<img src="docs/moonforge-simulator.jpg" width="300" alt="Модель Sorceress на фоне каменных арок в сцене Moonforge" />
 
 *Кадр из приложения на симуляторе iPhone 18 Pro.*
 
-**Что посмотреть в коде:** [рендер сцены](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) и [SwiftUI-экран](Moonforge/Features/Scene/Views/SceneView.swift). Модели, окружение (`GothicEnvironment.prepare`) и компиляция `MTLRenderPipelineState` подготавливаются асинхронно вне `MainActor`; отменённая или устаревшая загрузка не заменяет текущую сцену. [Результаты сборки, тестов и SwiftLint](#проверенная-среда-и-результаты).
+[Сборка и запуск](#сборка-и-запуск) · [Debug-панель](#debug-панель) · [Архитектура](#архитектура) · [Результаты проверок](#проверенная-среда-и-результаты)
 
-**Быстрый старт:** откройте `Moonforge.xcodeproj`, выберите схему `Moonforge` и симулятор или устройство с iOS 18+ и поддержкой Metal. Запустите приложение, проведите по сцене для вращения камеры и сведите или разведите пальцы для изменения расстояния. [Команды сборки и тестов](#сборка-и-запуск).
+## Быстрый старт
 
-## Описание
-
-Проект демонстрирует рендеринг 3D-сцен на `Metal + SwiftUI` с архитектурой, ориентированной на расширяемость, потокобезопасность и чёткое разделение движка и приложения.
-
-Ключевые возможности:
-
-- рендеринг USDZ/OBJ-моделей и процедурной геометрии через `MetalEngine`
-- асинхронная подготовка моделей, `GothicEnvironment` и `MTLRenderPipelineState` с индикацией загрузки и без pop-in первого кадра
-- runtime-переключение геометрии и текстур модели
-- debug-панель с FPS, состоянием рендера, submeshes и дистанцией камеры
-- snapshot-подход (`RenderSnapshot`) для безопасной передачи состояния в render loop
-- компонентная архитектура рендера (`GeometryDrawEncoder`, `SceneEnvironmentRendering`, `CameraComponent`, `RenderTimingComponent`, `SnapshotBuilder`)
-- единый источник истины для GPU-структур и параметров сцены ([`ShaderTypes.h`](Moonforge/MetalEngine/Shaders/Common/ShaderTypes.h) и [`MetalConfiguration.swift`](Moonforge/MetalEngine/Core/MetalConfiguration.swift))
-- разделение движка и приложения на уровне исходной структуры и зависимостей; `MetalEngine` пока собирается в составе app target
-- жест pinch задаёт целевую дистанцию камеры, а `CameraZoomSmoother` сглаживает приближение и отдаление между кадрами
-- локализация интерфейса через String Catalog ([`Localizable.xcstrings`](Moonforge/App/Resources/Localizable.xcstrings)) на английском и русском языках
+1. Откройте `Moonforge.xcodeproj` в Xcode и выберите схему `Moonforge`.
+2. Выберите симулятор или устройство с iOS 18+ и поддержкой Metal. Запустите приложение через **Run**.
+3. Проведите по сцене, чтобы повернуть камеру. Сведите или разведите пальцы для изменения расстояния. В симуляторе можно также удерживать **Shift** и перетаскивать указатель по вертикали.
+4. Нажмите кнопку с ползунками, чтобы переключаться между `usdz` (Sorceress), `model` (икосфера) и `cube`. Кнопка с шестерёнкой открывает настройки темы, частоты кадров и чувствительности камеры.
 
 ## О проекте
 
-Moonforge — iOS-приложение для просмотра интерактивных 3D-сцен на Metal. Текущая демо-сцена показывает персонажа Sorceress из USDZ-модели на готическом фоне. Пользователь может вращать камеру вокруг модели, плавно менять расстояние до неё и регулировать чувствительность вращения в настройках.
+[SceneView](Moonforge/Features/Scene/Views/SceneView.swift) встраивает `MTKView` в SwiftUI. [SceneRenderer](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) подготавливает окружение и начальную геометрию. Модели USDZ и OBJ загружаются через ModelIO и MetalKit, куб создаётся программно.
 
-В сцене используются панорамный фон, каменные арки и постамент, источники света, карта теней (как для моделей с submeshes, так и для процедурной геометрии), 3D-дождь с глубинной картой столкновений, брызгами, процедурными лужами, рябью на воде и намоканием модели, а также HDR/Bloom и анимированные светлячки. Геометрия и материалы модели загружаются через ModelIO и MetalKit. Приложение подготавливает модели, окружение и render pipeline вне `MainActor`, затем переключает сцену на `MainActor`. Первый кадр сцены дожидается готовности окружения, а во время загрузки или переключения отображается `ProgressView`. При ошибке сохраняется предыдущая сцена и показывается сообщение; устаревшие и отменённые запросы не заменяют её.
+Сцена включает панораму, каменные арки, постамент, тени и анимированные светлячки. Отдельная карта глубины определяет столкновения капель дождя с геометрией. Шейдеры имитируют брызги, намокание поверхностей и рябь в лужах. Рендерер обрабатывает освещение и Bloom в HDR и выводит результат в SDR.
 
-Интерфейс включает экран сцены, настройки (`Appearance`: `System` / `Light` / `Dark`, `Frame Rate`, `Orbit Sensitivity`), экран `About` и отладочную панель.
+Интерфейс использует SwiftUI и Observation. Английские и русские строки интерфейса и сообщений об ошибках хранятся в [Localizable.xcstrings](Moonforge/App/Resources/Localizable.xcstrings). В отладочной панели используются технические названия на английском языке.
 
-## Технологии
+## Требования
 
-- Swift: языковой режим 6 (Swift 6 Strict Concurrency, `SWIFT_VERSION = 6.0`)
-- SwiftUI + Observation (`@Observable`) + String Catalog (`Localizable.xcstrings`)
-- Swift Testing (`Testing`)
-- Metal / MetalKit
-- ModelIO
-- simd
-- iOS 18+
+- Минимальная версия системы в проекте — iOS 18.0.
+- Для сборки нужен Xcode с компилятором Swift, который поддерживает `@concurrent`, и инструментами компиляции Metal. Языковой режим обоих таргетов — Swift 6 (`SWIFT_VERSION = 6.0`).
+- Для рендеринга и тестов Metal требуется доступный `MTLDevice`. SwiftLint запускается отдельно и для сборки приложения не требуется.
 
 ## Структура проекта
 
@@ -116,36 +100,21 @@ Moonforge/
 └── Preview Content/
 ```
 
-`MoonforgeTests/` (повторяет структуру `Features/` и `MetalEngine/`) и `Moonforge.xcodeproj/` находятся рядом с каталогом `Moonforge/` в корне репозитория. В `Moonforge.xcodeproj` используется механизм `PBXFileSystemSynchronizedRootGroup` (Xcode 16+), автоматически синхронизирующий файловую структуру с таргетами сборки: ресурсы из `Moonforge/App/Resources/` (PNG-текстуры, 3D-модели USDZ/OBJ и каталог строк) обрабатываются при сборке. В бандл попадают модели, изображения и скомпилированные локализации.
+Дерево показывает исходники приложения. В корне репозитория также находятся проект `Moonforge.xcodeproj`, [тесты](MoonforgeTests/), [руководство по потокобезопасности](MetalEngine/THREAD_SAFETY.md) и [инструкция по SwiftLint](SWIFTLINT.md). Xcode синхронизирует каталоги приложения и тестов с соответствующими таргетами через `PBXFileSystemSynchronizedRootGroup`.
 
 ## Архитектура
 
 ### Слои и зависимости
 
-Проект разделён на четыре основные зоны:
+| Каталог | Ответственность |
+| --- | --- |
+| [App](Moonforge/App/) | Запуск, навигация, ресурсы и сборка зависимостей. [DIContainer](Moonforge/App/DI/DIContainer.swift) создаёт `SceneRenderer` и передаёт его в сценарии и модель экрана. |
+| [Features](Moonforge/Features/) | Экраны сцены, настроек и информации о приложении, их модели и сервисы. |
+| [Domain](Moonforge/Domain/) | Сценарии переключения геометрии и текстур, протоколы сервисов, логирование и ошибки приложения. |
+| [Integrations/MetalEngine](Moonforge/Integrations/MetalEngine/) | Адаптеры сервисов и логирования, регистрация демо-сцены и связь SwiftUI с MetalKit. |
+| [MetalEngine](Moonforge/MetalEngine/) | Рендеринг, камера, шейдеры, загрузка ресурсов и кэши. |
 
-- `MetalEngine/` — автономное ядро рендеринга (не зависит от `Domain`, `Features`, `App` и `Integrations`)
-- `Domain/` — чистые use cases и app-level контракты (`SceneServiceProtocol`, `Logger`, `ErrorHandler`, `AppError`)
-- `Integrations/MetalEngine/` — glue-слой между движком, DI/Domain-слоем и SwiftUI/UIKit
-- `App/` и `Features/` — UI, навигация (координатор), DI-контейнер и presentation logic
-
-Фактическое направление зависимостей:
-
-```text
-App / Features / Integrations -> Domain
-Integrations -> MetalEngine
-Features (UI) -> только capability-контракты MetalEngine/Public (и SceneMetalView через UI)
-MetalEngine -> только системные фреймворки и собственные типы
-```
-
-Ресурсные протоколы (`TextureProtocols.swift`) находятся внутри `MetalEngine/Resources/Textures/`, а use cases в `Domain/Scene/UseCases/` зависят исключительно от `SceneServiceProtocol` и `Logger` (без импорта или знания внутренностей `MetalEngine`).
-
-### Почему `MetalEngine` пока в одном target
-
-На текущем этапе `MetalEngine` собирается в составе основного app target ради простоты разработки:
-
-- зависимости движка от `Domain` и `App` уже устранены, внешний контракт вынесен в `MetalEngine/Public/`
-- для compile-time изоляции `public` vs `internal` в будущем достаточно оформить `MetalEngine` как отдельный локальный Swift Package без переписывания внутренних слоёв
+Движок и приложение собираются в одном таргете `Moonforge`. Каталоги задают логические границы внутри общего Swift-модуля. Например, [SceneMetalView](Moonforge/Integrations/MetalEngine/UI/SceneMetalView.swift) использует частоту кадров из настроек приложения, а для управления камерой обращается к контрактам движка.
 
 ### Что считается публичным API движка
 
@@ -155,7 +124,7 @@ MetalEngine -> только системные фреймворки и собс�
 - `CameraControlling`
 - `ObjectRotating`
 - `ModelTextureSwitching`
-- `MetalRenderable`
+- `MetalRenderable` и `MetalRendererDelegate`
 - `MetalViewRendering`
 - Debug API (`RenderDebugInfo`, `RenderDebugInfoProvider`, `ModelLoadStatus`) в `MetalEngine/Public/Debug/`
 
@@ -163,21 +132,14 @@ MetalEngine -> только системные фреймворки и собс�
 
 ### Где живёт интеграция с приложением
 
-Всё, что связывает приложение с `MetalEngine`, находится в `Integrations/MetalEngine/`:
-
-- `Adapters/` — адаптер [`SceneServiceAdapter`](Moonforge/Integrations/MetalEngine/Adapters/SceneServiceAdapter.swift), реализующий `SceneServiceProtocol` поверх capability-протоколов движка
-- `Composition/` — app-specific bootstrap и настройка сцены (`SceneRendererBootstrap`)
-- `Logging/` — bridge между app `Logger` и `MetalLogger`
-- `UI/` — SwiftUI/MTKView интеграция (`SceneMetalView` и `GestureCoordinator`)
-
-Если тип можно использовать повторно без знания о `App`, `Features` и `Domain`, он живёт в `MetalEngine/`, а не в `Integrations/`.
+[SceneRendererBootstrap](Moonforge/Integrations/MetalEngine/Composition/SceneRendererBootstrap.swift) регистрирует геометрию демо-сцены. [SceneServiceAdapter](Moonforge/Integrations/MetalEngine/Adapters/SceneServiceAdapter.swift) реализует `SceneServiceProtocol` через протоколы движка. `GestureCoordinator` передаёт жесты камере и удерживает делегат `MTKView`.
 
 ### Компоненты рендера
 
 **`CameraComponent`**
 
 - потокобезопасно управляет камерой (`OSAllocatedUnfairLock`)
-- поддерживает `orbit`, `pan`, `zoom`, `reset`
+- поддерживает `orbit`, `pan`, `applyPinch` и `reset`
 - отдаёт snapshot состояния для `SnapshotBuilder`
 
 **[`FrameRenderer`](Moonforge/MetalEngine/Rendering/FrameRenderer.swift)**
@@ -190,7 +152,7 @@ MetalEngine -> только системные фреймворки и собс�
 
 - отслеживает `deltaTime`
 - вычисляет средний FPS по отправленным кадрам за интервал от 0,25 с. Обновления снимка сцены от жестов не увеличивают счётчик
-- используется для render diagnostics
+- принимает явную метку времени в `updateFrame(at:)`, чтобы тесты могли проверять интервалы без ожидания по таймеру
 
 **`SnapshotBuilder`**
 
@@ -210,19 +172,9 @@ MetalEngine -> только системные фреймворки и собс�
 
 ## Расширение движка
 
-`MetalEngine` спроектирован так, чтобы его можно было расширять без размывания границ:
+Для добавления модели зарегистрируйте фабрику `GeometrySource` в `SceneRendererBootstrap`. [GeometryRegistry](Moonforge/MetalEngine/ExtensionPoints/GeometryRegistry.swift) поддерживает синхронную и асинхронную фабрики для одного имени. При вызове `makeAsync` приоритет получает асинхронная фабрика. Параметр `GeometrySource.isBlendingEnabled` управляет смешиванием цветов.
 
-- `ExtensionPoints/GeometryRegistry.swift` — регистрация новых `GeometrySource`
-- `Resources/` — новые mesh/texture/resource providers
-- `Rendering/SceneEnvironmentRendering.swift` — подключаемые окружения сцены через `attachEnvironment(_:)`
-- `Core/RendererFactory.swift` и `Integrations/MetalEngine/Composition/` — создание и сборка renderer и демо-сцены
-- `Public/` capability-протоколы — внешний способ управления renderer
-
-Ориентиры развития:
-
-- product policy не зашивается в core renderer
-- включение blending задаётся явно на уровне `GeometrySource.isBlendingEnabled`, а не по имени шейдера
-- общие структуры `Uniforms`, `FogParameters`, `MoonParameters`, `ModelParams`, `SceneLightingParameters`, `SceneEnvironmentParameters`, `RainParameters`, `FireflyParameters`, `BloomParameters` и `BufferIndex` берутся напрямую из [`ShaderTypes.h`](Moonforge/MetalEngine/Shaders/Common/ShaderTypes.h) через `Moonforge-Bridging-Header.h`
+Для собственного окружения реализуйте [SceneEnvironmentRendering](Moonforge/MetalEngine/Rendering/SceneEnvironmentRendering.swift) и подключите его через `attachEnvironment(_:)`. Общие структуры для Swift и Metal определены в [ShaderTypes.h](Moonforge/MetalEngine/Shaders/Common/ShaderTypes.h) и доступны в Swift через [Moonforge-Bridging-Header.h](Moonforge/Moonforge-Bridging-Header.h).
 
 ## Конфигурация
 
@@ -241,26 +193,37 @@ MetalEngine -> только системные фреймворки и собс�
 | Размер fallback-текстуры | `256 × 256` |
 | Лимит pipeline-кэша | `128` записей |
 
-Настройки приложения ([`Settings`](Moonforge/Features/Settings/Models/Settings.swift)): тема оформления (`appearance`: `AppAppearance` — `system` по умолчанию, `light`, `dark`, с обратной миграцией со старого ключа `isDarkModeEnabled`), частота кадров (`30`, `60` или `120` FPS, по умолчанию `60`) и чувствительность орбиты камеры (`rotationSensitivity`, по умолчанию `0.005`, допустимый диапазон `0.000001...0.1`, диапазон UI-слайдера `0.001...0.015`).
+### Настройки приложения
 
-## Правила развития структуры
+[Settings](Moonforge/Features/Settings/Models/Settings.swift) задаёт значения по умолчанию. [SettingsViewModel](Moonforge/Features/Settings/ViewModels/SettingsViewModel.swift) проверяет входные значения до сравнения с текущими. Если после проверки значение осталось прежним, повторной записи в `UserDefaults` нет.
 
-- Код, не знающий о приложении (`App`, `Features`, `Domain`), идёт в `MetalEngine/`
-- Код, связывающий движок с UI, DI, логированием приложения или domain-слоем, идёт в `Integrations/MetalEngine/`
-- Продуктовые сценарии, экраны, настройки и навигация остаются в `App/`, `Features/` и `Domain/`
-- Новые capability-контракты renderer добавляются в `MetalEngine/Public/` (debug-модели — в `MetalEngine/Public/Debug/`)
+| Параметр | По умолчанию | Доступные значения |
+| --- | --- | --- |
+| Тема | Системная | Системная, светлая, тёмная. При загрузке учитывается прежний ключ `isDarkModeEnabled`. |
+| Целевая частота кадров | 60 FPS | 30, 60 или 120 FPS |
+| Чувствительность вращения | `0.005` (1×) | Ползунок от `0.001` до `0.015` с шагом `0.0005`. Модель допускает диапазон `0.000001...0.1`. |
 
 ## Потоки и кадрирование
 
-`MTKView` работает в режиме непрерывного рендеринга (`enableSetNeedsDisplay = false`) и ставится на паузу (`isPaused`) при уходе приложения из активного состояния (`scenePhase != .active`) или при переходе на дочерние экраны `NavigationStack` (`Settings`, `About`, `Error`), одновременно останавливая фоновый debug-поллинг и сбрасывая тайминг (`resetTiming()`) при возврате. Вызов `updateRenderSnapshot()` выполняется синхронно перед кодированием кадра без лишних `Task { @MainActor }`.
+[MetalViewDelegate](Moonforge/MetalEngine/Rendering/MetalViewDelegate.swift) обновляет снимок на `MainActor` при изменении размера и перед отрисовкой. Если ширина или высота области отрисовки неположительна, `BaseRenderer` сбрасывает снимок. Когда размер снова становится допустимым, снимок строится заново. Для отправки кадра нужны и снимок, и подготовленное окружение с текстурами и сэмплером.
 
-UI-жесты и изменения камеры выполняются на `@MainActor`. `SnapshotBuilder` собирает immutable `RenderSnapshot`, а `FrameRenderer` защищает публикацию и чтение снимка и окружения с помощью `OSAllocatedUnfairLock`. Настройка, загрузка окружения и отложенная очистка renderer связаны поколением (`lifecycleGeneration`), чтобы очистка старого setup не удаляла ресурсы нового; `MTLLibrary` создаётся один раз и переиспользуется в `BaseRenderer`, `BloomPostProcessor` и `GothicEnvironment`.
+При переходе на дочерний экран или выходе приложения из активного состояния рендеринг и опрос отладочных данных приостанавливаются. При возврате таймер сбрасывается. Каждый вызов `setup` начинает новое поколение рендерера. Отложенная очистка проверяет поколение, прежде чем освобождать ресурсы. Подробности приведены в [THREAD_SAFETY.md](MetalEngine/THREAD_SAFETY.md).
 
 ### Загрузка и переключение моделей
 
-Начальная загрузка и переключение моделей из UI используют `switchGeometryAsync(named:)`. `GeometryRegistry` поддерживает асинхронные фабрики, `ModelIOGeometryCache.prepare` и `GothicEnvironment.prepare` помечены `@concurrent` (чтение ассета, подготовка mesh и текстур выполняются вне `MainActor`), а `PipelineManager.createPipelineAsync` компилирует и кэширует `MTLRenderPipelineState` асинхронно до коммита сцены на `@MainActor`.
+Начальная загрузка и выбор модели в интерфейсе используют `switchGeometryAsync(named:)`. Подготовка модели и окружения выполняется вне `MainActor` через `@concurrent`. `PipelineManager.createPipelineAsync` асинхронно компилирует состояние конвейера. Перед заменой геометрии рендерер проверяет отмену, идентификатор запроса и поколение текущей сессии.
 
-Старая сцена продолжает использовать свой snapshot до готовности новой при переключении, а на холодном старте первый кадр ожидает готовности `GothicEnvironment` при активном индикаторе загрузки. Перед заменой проверяются отмена задачи, актуальность запроса и поколение renderer.
+### Восстановление после ошибки
+
+[SceneViewModel](Moonforge/Features/Scene/ViewModels/SceneViewModel.swift) хранит ошибки рендерера и геометрии отдельно. Действие кнопки «Повторить» зависит от этапа сбоя.
+
+| Сбой | Поведение приложения |
+| --- | --- |
+| Настройка рендерера или подготовка окружения | Ошибка остаётся видимой даже после успешного выбора другой модели. «Повторить» заново запускает настройку сцены. |
+| Загрузка начальной модели | «Повторить» запускает настройку сцены с начальной геометрией. |
+| Переключение модели вручную | Предыдущая геометрия остаётся на экране. «Повторить» загружает выбранную модель ещё раз. |
+
+Если во время переключения модели произошёл сбой окружения, приоритет получает восстановление рендерера.
 
 ### HDR и Bloom
 
@@ -270,35 +233,31 @@ UI-жесты и изменения камеры выполняются на `@M
 
 В левом верхнем углу сцены виден счётчик FPS. До первого замера он показывает `-- FPS`. В настройках можно выбрать целевую частоту 30, 60 или 120 FPS. Приложение передаёт её в `MTKView.preferredFramesPerSecond`. В [Info.plist](Moonforge/Info.plist) включён `CADisableMinimumFrameDurationOnPhone`. Фактическая частота зависит от дисплея и нагрузки. Счётчик измеряет отправку кадров на показ, а не физическую частоту обновления экрана.
 
-Кнопка с ползунками открывает отладочную панель. В ней можно выбрать `usdz` (Sorceress), `model` (икосфера) или `cube` и переключить текстуры модели.
+[Панель отладки](Moonforge/Features/Scene/Views/RenderDebugPanel.swift) открывается кнопкой с ползунками. Потяните панель вверх, чтобы развернуть её. При увеличенном размере текста подписи и значения размещаются друг под другом. При переходе в настройки панель закрывается.
 
-Панель [`RenderDebugPanel`](Moonforge/Features/Scene/Views/RenderDebugPanel.swift) (внутри прокручиваемого `.sheet` с адаптацией под Dynamic Type) отображает:
-
-- FPS
-- Session ID
-- Geometry и переключение доступных геометрий
-- Pipelines (размер кэша)
-- Snapshot / Texture status
-- Model status
-- Submeshes (общее число и с текстурами)
-- CamZ (текущее расстояние камеры)
-- переключатель ModelTex (вкл/выкл текстур модели)
+| Поле | Что показывает или меняет |
+| --- | --- |
+| `FPS`, `Session` | Частота отправки кадров и первые восемь символов идентификатора сессии |
+| `Geometry`, `Select` | Текущая геометрия и выбор другой модели |
+| `Pipelines` | Число записей в кэше конвейеров |
+| `Snapshot`, `Texture` | Готовность снимка и основной текстуры |
+| `Model`, `Submeshes` | Статус модели, количество частей сетки и число частей с текстурой базового цвета |
+| `CamZ` | Текущее расстояние камеры |
+| `ModelTex` | Включение и отключение текстур модели. Цвет процедурного куба задаётся в вершинах. |
 
 ## Модели, кэши и ограничения
 
-Ресурсы моделей хранятся в:
+В [каталоге моделей](Moonforge/App/Resources/Models/) находятся `Sorceress.usdz` и `icosphere.obj`. Текстуры материалов загружает `ModelIOGeometry` через `MTKTextureLoader`.
 
-```text
-Moonforge/App/Resources/Models/
-```
+- [ModelIOGeometryCache](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryCache.swift) хранит до пяти вариантов модели. Ключ включает имя ресурса, расширение, URL бандла и начальную дистанцию камеры. Одновременные асинхронные запросы одного ключа разделяют одну задачу. Отмена одного запроса сохраняет работу для остальных. `remove` и `clear` исключают повторную запись устаревших результатов.
+- [TextureRepository](Moonforge/MetalEngine/Resources/Textures/TextureRepository.swift) проверяет поколение загрузки при публикации. Параллельные запросы текстуры могут выполняться независимо. Если один из них уже завершился успешно, поздняя ошибка другого запроса не заменит текстуру резервной шахматной текстурой.
+- [PipelineManager](Moonforge/MetalEngine/Pipeline/PipelineManager.swift) обновляет поколение при `cleanup()` и очищает кэши конвейеров и состояний глубины. Результат компиляции из предыдущего поколения отклоняется с `CancellationError`.
 
-Сейчас в бандле лежат `Sorceress.usdz` и `icosphere.obj`; `cube` создаётся процедурно через `CubeGeometry`. Геометрия ModelIO хранится в LRU-кэше вместимостью до 5 вариантов; ключ учитывает имя, расширение, bundle и начальную дистанцию камеры.
-
-`TextureRepository` использует внедрённые `TextureLoading`, `StringTextureCaching` и `TextureFactory`, загружает текстуры асинхронно, защищает публикацию проверкой `generation` под `stateLock` и при ошибке создаёт checkerboard fallback-текстуру с mipmap-уровнями. Текстуры материалов ModelIO загружаются внутри `ModelIOGeometry` через `MTKTextureLoader`. Кэши ограничивают число записей (а не объём памяти в байтах); уход в фон (`scenePhase != .active`) и переходы по `NavigationStack` ставят рендер и debug-поллинг на паузу, специальной обработки memory warnings пока нет.
+Лимиты кэшей задаются числом записей. Расход памяти зависит от размеров моделей и текстур. Специальной обработки предупреждений о нехватке памяти пока нет.
 
 ## Диагностика JPEG-текстур Sorceress
 
-В симуляторе iPhone 18 Pro с iOS 27 воспроизводятся сообщения:
+При диагностике на симуляторе iPhone 18 Pro с iOS 27 наблюдались следующие сообщения.
 
 ```text
 CVPixelBufferCreate returned err -6680. width 2048, height 2048, pixel format RGBA
@@ -312,49 +271,72 @@ CVPixelBufferCreate returned err -6680. width 1024, height 1024, pixel format RG
 - `0/Material.002_emissive_scale0.jpg` — 2048×2048;
 - `0/Material_emissive.jpg` — 1024×1024.
 
-После сообщений подготовка модели завершается корректно, а emission-текстуры у всех submesh создаются в формате `rgba8Unorm_srgb`.
+В том запуске подготовка модели завершилась корректно. Текстуры свечения для всех частей сетки были созданы в формате `rgba8Unorm_srgb`.
 
 ## Проверенная среда и результаты
 
-Локальная проверка прошла 18 декабря 2026 года.
+Последняя локальная проверка — **19 декабря 2026 года**. Использовались Xcode 27.3 (27C47), компилятор Swift 6.4.4 и симулятор iPhone 18 Pro с iOS 27.3.
 
-- `Moonforge` и `MoonforgeTests` собираются в режиме Swift 6 (`BuildProject`) без ошибок.
-- Полный прогон `MoonforgeTests` (`RunAllTests`): **141 из 141**, без ошибок и пропусков.
-- SwiftLint 0.65.1 проверил 86 Swift-файлов в строгом режиме без кеша. **0 предупреждений и 0 ошибок**.
-- Включены регрессионные проверки ABI bridged-структур (`Uniforms`, `FogParameters`, `MoonParameters`, `ModelParams`, `SceneLightingParameters`, `SceneEnvironmentParameters`, `RainParameters`, `FireflyParameters`, `BloomParameters`, `BufferIndex`), существования шейдеров из `MetalConfiguration.Shaders`, `RainSystem`, `GothicEnvironment` (дождь и рябь), `BloomPostProcessor`, динамического `ShadowVertexLayout`, `PipelineManager.createPipelineAsync`, миграции `AppAppearance` в `SettingsViewModel`, жизненного цикла загрузки/паузы в `SceneViewModel` и конкурентности (`TextureRepositoryConcurrencyTests`, `LRUCacheTests`, `TextureCacheTests`).
+| Проверка | Результат |
+| --- | --- |
+| Сборка приложения для симулятора | Debug и Release успешно собраны |
+| Swift Testing, Debug | 158 из 158 тестов в 15 наборах, без пропусков |
+| Swift Testing, Debug с Thread Sanitizer | 158 из 158 тестов, без пропусков и сообщений о гонках данных |
+| SwiftLint 0.65.1, строгий режим без кэша | 87 Swift-файлов, 0 нарушений |
+
+На симуляторе проверены поворот экрана, закрытие панели при переходе в настройки и её вёрстка с увеличенным текстом. В отдельной диагностической сборке с искусственным сбоем окружения проверены русское сообщение об ошибке, сохранение кнопки «Повторить» при смене модели и восстановление сцены.
+
+На физическом устройстве в этом прогоне не проверялись стабильность 120 FPS, нагрузка на GPU, расход памяти и энергии, мультитач и VoiceOver.
 
 ## Тестирование
 
-`MoonforgeTests/` структурирован по слоям (`Features/Scene/`, `Features/Settings/`, `MetalEngine/Rendering/`, `MetalEngine/Resources/`, `MetalEngine/Utilities/`) и использует **Swift Testing** (`@Suite`, `@Test`, `#expect`, `#require`). Тесты покрывают управление камерой, матрицы проекции/вида, построение `RenderSnapshot` и `ShadowVertexLayout`, `SubmeshColorPass` и сортировку прозрачных submeshes, bridged C/Metal-структуры и `MetalConfiguration`, `BloomPostProcessor`, `RainSystem` и `GothicEnvironment`, кэши и асинхронную компиляцию пайплайнов, тайминг рендера и интервалы обновления FPS, use cases, debug-сервис, локализованную модель настроек и view models сцены и настроек.
+[MoonforgeTests](MoonforgeTests/) использует Swift Testing. [Схема Moonforge](Moonforge.xcodeproj/xcshareddata/xcschemes/Moonforge.xcscheme) запускает тесты в Debug. Принудительная сборка тестов в Release завершается ошибкой, поскольку тесты используют `@testable import Moonforge`, а приложение в Release собирается без `-enable-testing`.
+
+| Набор | Что проверяет |
+| --- | --- |
+| [SceneViewModelTests](MoonforgeTests/Features/Scene/SceneViewModelTests.swift) | Повторная загрузка, приоритет ошибок, смена геометрии, пауза и восстановление снимка после нулевого размера |
+| [SettingsViewModelTests](MoonforgeTests/Features/Settings/SettingsViewModelTests.swift) | Миграция темы, проверка настроек и исключение лишних сохранений |
+| [ResourceInvalidationTests](MoonforgeTests/MetalEngine/Resources/ResourceInvalidationTests.swift) | Совместная загрузка модели, отмена отдельного запроса и очистка кэшей во время работы |
+| [TextureRepositoryConcurrencyTests](MoonforgeTests/MetalEngine/Resources/TextureRepositoryConcurrencyTests.swift) | Попадание в кэш, отмена, поздняя ошибка загрузки и публикация после очистки |
+| [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) | Матрицы, соответствие структур Swift и Metal, отсутствие окружения, Bloom, дождь и рябь |
+| [RenderTimingComponentTests](MoonforgeTests/MetalEngine/Rendering/RenderTimingComponentTests.swift) | Ограничение времени кадра, интервалы обновления FPS и сброс таймера |
 
 ## Сборка и запуск
 
-Открывайте `Moonforge.xcodeproj`, схема приложения — `Moonforge`, тестовый target — `MoonforgeTests`. Имя продукта, Swift-модуль и отображаемое имя приложения — `Moonforge`.
-
-Bundle ID приложения `qwerty.MyMetal` и тестового bundle `qwerty.MyMetalTests` сохранены при переименовании для совместимости с существующими настройками.
-
-```bash
-# Проверка стиля из корня репозитория при установленном SwiftLint
-swiftlint lint --strict --no-cache
-
-# Сборка
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -destination 'generic/platform=iOS Simulator' build
-
-# Тесты
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -destination 'platform=iOS Simulator,name=iPhone 18 Pro' test
-```
-
-Если iPhone 18 Pro не установлен, выберите доступный симулятор следующей командой и подставьте его имя в команду запуска тестов.
+Выполняйте команды из корня репозитория. Сначала найдите доступный симулятор.
 
 ```bash
 xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations
 ```
 
-## Требования
+В примере используется симулятор из последней проверки. Подставьте имя устройства и версию iOS из вашего списка в `destination`.
 
-- iOS 18+ (deployment target проекта).
-- Xcode с поддержкой Swift 6 (`SWIFT_VERSION = 6.0` со строгой проверкой параллелизма).
-- Metal-устройство для рендеринга и соответствующих тестов.
+```bash
+destination='platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3'
+
+# Сборка приложения
+xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+  -configuration Debug -destination "$destination" build
+
+xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+  -configuration Release -destination "$destination" build
+
+# Полный прогон тестов
+xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+  -configuration Debug -destination "$destination" -parallel-testing-enabled NO test
+
+# Тесты с Thread Sanitizer
+xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+  -configuration Debug -destination "$destination" -parallel-testing-enabled NO \
+  -enableThreadSanitizer YES test
+
+# Отдельная проверка стиля
+swiftlint lint --strict --no-cache
+```
+
+В таргете приложения нет фазы запуска SwiftLint. Установка и правила описаны в [SWIFTLINT.md](SWIFTLINT.md).
+
+Имя продукта, модуля Swift и приложения — `Moonforge`. Идентификаторы бандлов сохранены для совместимости с прежними настройками сборки. Приложение использует `qwerty.MyMetal`, тесты — `qwerty.MyMetalTests`.
 
 ## Лицензии
 

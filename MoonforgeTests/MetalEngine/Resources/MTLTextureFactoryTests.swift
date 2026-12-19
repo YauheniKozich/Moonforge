@@ -134,6 +134,13 @@ struct MTLTextureFactoryTests {
     }
 
     @Test
+    func testSolidColorRejectsNonFiniteComponents() throws {
+        let (_, factory) = try makeFactory()
+        #expect(factory.createSolidColor(size: 1, red: .nan, green: 0, blue: 0, alpha: 1) == nil)
+        #expect(factory.createSolidColor(size: 1, red: 0, green: 0, blue: 0, alpha: .nan) == nil)
+    }
+
+    @Test
     func testCreateSolidColorWithInvalidSize() throws {
         let (_, factory) = try makeFactory()
         let texture = factory.createSolidColor(

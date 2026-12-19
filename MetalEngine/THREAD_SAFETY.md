@@ -1,381 +1,51 @@
 # MetalEngine Thread Safety Guide
 
-## Overview
-
-MetalEngine uses a **double-buffering with snapshot** approach for thread-safe rendering. The core principle is:
-
-> **Main thread mutates state → Render thread reads immutable snapshots**
-
-This document describes the thread safety model for each component.
-
----
-
-## Architecture
-
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                        Main Thread                               │
-│  - User input (gestures, UI controls)                           │
-│  - Geometry switching                                           │
-│  - Camera controls (orbit, pan, zoom)                           │
-│  - Setup/teardown                                               │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ State mutations
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    @MainActor Components                         │
-│  - BaseRenderer                                                 │
-│  - GeometryRegistry (actor)                                     │
-│  - TextureRepository (actor)                                    │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ Build snapshot
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    SnapshotBuilder                               │
-│  - Pure function (no locks, no mutations)                       │
-│  - Creates immutable RenderSnapshot                             │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ Atomic swap
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                    snapshotLock (OSAllocatedUnfairLock)          │
-│  - Protects RenderSnapshot?                                     │
-│  - Atomic read/write                                            │
-└─────────────────────────────────────────────────────────────────┘
-                              │
-                              │ Read snapshot
-                              ▼
-┌─────────────────────────────────────────────────────────────────┐
-│                      Render Thread                               │
-│  - Metal draw calls (MTKViewDelegate.draw(in:))                 │
-│  - Reads immutable snapshot                                     │
-│  - No locks needed during rendering                             │
-└─────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Component Thread Safety
-
-### BaseRenderer
-
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `init` | Main thread | Standard initialization |
-| `setup(metalView:)` | Main thread | @MainActor |
-| `switchGeometry(to:)` | Main thread | @MainActor |
-| `rotate(x:y:)` | Main thread | @MainActor, delegates to CameraComponent |
-| `orbit/pan/zoom/resetCamera` | Main thread | @MainActor, delegates to CameraComponent |
-| `draw(drawable:renderPassDescriptor:)` | Render thread | nonisolated, reads snapshot |
-| `cleanup()` | Any thread | nonisolated, thread-safe via cleanupLock |
-| `updateRenderSnapshot(for:)` | Main thread | Builds snapshot |
-| `updateDrawableSize(_:)` | Any thread | Thread-safe via renderStateLock |
-| `debugInfo` | Main thread | @MainActor |
-| `availableGeometries` | Main thread | @MainActor |
-| `currentGeometryName` | Main thread | @MainActor |
-
-**Locks used:**
-- `snapshotLock`: Protects RenderSnapshot? (atomic swap)
-- `cleanupLock`: Guarantees single cleanup execution
-- `renderStateLock`: Protects mutable render state
-
----
-
-### CameraComponent
-
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `orbit(deltaX:deltaY:)` | Any thread | Thread-safe via stateLock |
-| `pan(deltaX:deltaY:)` | Any thread | Thread-safe via stateLock |
-| `zoom(delta:)` | Any thread | Thread-safe via stateLock |
-| `reset()` | Any thread | Thread-safe via stateLock |
-| `getStateSnapshot()` | Any thread | Returns value type copy |
-| `computeViewMatrix(for:)` | Any thread | Pure function, no locks |
-| `computeViewMatrix()` | Any thread | Convenience method |
-
-**Locks used:**
-- `stateLock`: OSAllocatedUnfairLock<CameraState>
-
-**Design notes:**
-- `CameraState` is a value type (struct) — safe to copy between threads
-- Double-buffering: mutations happen on Main thread, reads on render thread
+Moonforge uses Swift 6 language mode. The engine sources live in [Moonforge/MetalEngine](../Moonforge/MetalEngine). Follow the isolation of each declaration when adding a caller.
 
----
+## Frame ownership
 
-### RenderTimingComponent
+| Component | Owner and synchronization |
+| --- | --- |
+| [BaseRenderer](../Moonforge/MetalEngine/Rendering/BaseRenderer.swift) | MainActor owns setup, geometry selection, the current render state, debug information and snapshot construction. The drawable size and lifecycle generation have separate locks. |
+| [MetalViewDelegate](../Moonforge/MetalEngine/Rendering/MetalViewDelegate.swift) | The MainActor delegate updates the snapshot before drawing and on drawable size changes. The nonisolated draw entry point is called directly. |
+| CameraComponent and RotationStateManager | Each protects its mutable state with its own lock. Snapshot construction uses copied camera and rotation values. |
+| [FrameRenderer](../Moonforge/MetalEngine/Rendering/FrameRenderer.swift) | The snapshot, environment and bloom processor use separate locks. Submission retains the resources it reads for the frame. |
+| RenderTimingComponent | The timing lock protects timestamps, delta time and FPS counters. BaseRenderer counts submitted frames and configures a 0.25 second FPS interval. Delegate updates run on MainActor. |
 
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `update()` | Render thread | Called every frame |
-| `deltaTime` | Any thread | Read-only accessor |
-| `currentFPS` | Any thread | Updated once per second |
-| `reset()` | Any thread | Thread-safe |
+A nonpositive drawable dimension clears the published snapshot. A valid size triggers a rebuild. A frame needs both the snapshot and the environment because the scene shaders read environment textures and a comparison sampler. The bloom lock protects the mutable frame cache during frame selection. Shadow, scene and postprocessing commands use the renderer's command queue.
 
-**Locks used:**
-- `stateLock`: OSAllocatedUnfairLock<State>
+A snapshot retains Metal resource references. Copying a snapshot does not copy buffer or texture contents. Preserve the CPU ownership and GPU ordering assumptions documented on RenderSnapshot and GothicEnvironment when changing a resource.
 
-**Design notes:**
-- Delta time is capped at 2x target frame time to avoid jumps after suspension
-- FPS is calculated over 1-second windows
+## Setup, cancellation and retry
 
----
+[SceneRenderer](../Moonforge/MetalEngine/Rendering/SceneRenderer.swift) detaches the old environment at setup. The environment task checks cancellation and both lifecycle and environment generations before attaching its result. A failed preparation stops the loading indicator and reports an error without attaching an environment.
 
-### SnapshotBuilder
+Each geometry switch has a request ID. After suspension, BaseRenderer checks the request ID, lifecycle generation and cleanup state before committing a switch. SceneViewModel tracks renderer and geometry errors separately. A renderer failure takes precedence until a setup retry. A manual geometry failure can retry the selected name.
 
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `build(...)` | Any thread | Pure function, stateless |
+Cleanup is nonisolated. SceneRenderer cancels the environment task and invalidates its generation. BaseRenderer detaches the environment and schedules main-actor cleanup for the captured lifecycle generation. A subsequent setup advances that generation so old queued cleanup cannot tear down the new scene. Returning from cleanup does not guarantee completion of the queued work.
 
-**Locks used:** None
+## Cache boundaries
 
-**Design notes:**
-- This is a stateless struct — all methods are pure functions
-- No thread safety concerns
+### TextureRepository
 
----
+[TextureRepository](../Moonforge/MetalEngine/Resources/Textures/TextureRepository.swift) is a Sendable class. Its loader, factory, cache and logger must be Sendable. Each load captures a generation before doing asynchronous work. Publication and cleanup use the same state lock for the generation, texture, fallback flag and cache writes. Cleanup advances the generation. A late fallback returns an existing texture instead of replacing it.
 
-### TextureRepository (Actor)
+Concurrent loads may still run independently. Cache implementations must avoid calling back into the repository from set or clear because the repository holds its lock during those calls. TextureCache maintains statistics separately from the LRU contents.
 
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `init` | Any thread | Creates placeholder synchronously |
-| `loadTexture()` | Any thread | Async, actor-isolated |
-| `getTexture()` | Any thread | Async, actor-isolated |
-| `isUsingFallback()` | Any thread | Async, actor-isolated |
-| `cleanup()` | Any thread | Async, actor-isolated |
-| `placeholder` | Any thread | **nonisolated** — synchronous access |
+### ModelIOGeometryCache and GeometryRegistry
 
-**Actor isolation:**
-- All mutable state is protected by actor boundary
-- `placeholder` is `nonisolated` — safe for synchronous access without `await`
+Both are MainActor classes. The registry supports synchronous and asynchronous factories for the same name. [ModelIOGeometryCache](../Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryCache.swift) shares a preparation task between asynchronous callers with the same resource, extension, bundle URL and camera distance. The concurrent preparation function transfers the model to MainActor. Synchronous misses use their own loading path.
 
-**Design notes:**
-- Actor-based design allows async texture loading without blocking
-- Placeholder texture is created during init and never mutated
+The pending task identifies the current generation for a key. Each caller has a separate waiter ID. A cancelled caller releases its own registration. The last waiter can cancel the preparation. Removing a resource invalidates all pending variants of that name and extension. Clearing the cache invalidates all pending work. A result from a displaced task cannot repopulate the cache.
 
----
+### PipelineManager and LRUCache
 
-### GeometryRegistry (Actor)
+[PipelineManager](../Moonforge/MetalEngine/Pipeline/PipelineManager.swift) captures the generation before compilation. Metal compilation and depth state creation run outside the cache lock. Publication checks the generation and reuses an existing entry under the lock. Cleanup increments the generation and clears both caches under that same lock. Stale pipeline publication throws CancellationError.
 
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `register(_:factory:)` | Main thread | @MainActor (via GeometrySwitching) |
-| `make(_:device:)` | Main thread | @MainActor (via GeometrySwitching) |
-| `names` | Main thread | @MainActor |
+The LRU protects its own dictionary and linked list. Pipeline publication and cleanup acquire the manager lock before the LRU lock. Keep this order and avoid suspending inside a lock.
 
-**Actor isolation:**
-- All methods are actor-isolated
-- Called from @MainActor context (BaseRenderer)
+## Verification
 
-**Design notes:**
-- Actor design allows future async geometry loading if needed
-- Currently used synchronously from @MainActor context
+Run the Moonforge scheme's Debug tests on a Metal-capable simulator. ResourceInvalidationTests exercises shared loading, waiter cancellation, removal, clearing and pipeline cleanup. TextureRepositoryConcurrencyTests controls load completion order. SceneViewModelTests covers retry routing and overlapping failures.
 
----
-
-### PipelineManager
-
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `init(device:)` | Any thread | Standard initialization |
-| `createPipeline(...)` | Main thread | Called during setup |
-| `depthStencilState(for:)` | Main thread | Called during setup |
-| `pipelineCacheCount` | Any thread | Thread-safe via LRUCache |
-| `cleanup()` | Any thread | Thread-safe |
-
-**Locks used:**
-- Internal LRUCache uses OSAllocatedUnfairLock
-
-**Design notes:**
-- Pipeline creation is typically done during setup (Main thread)
-- Cache is thread-safe for concurrent access
-
----
-
-### LRUCache
-
-| Method/Property | Thread Context | Notes |
-|-----------------|----------------|-------|
-| `value(forKey:)` | Any thread | Thread-safe |
-| `setValue(_:forKey:)` | Any thread | Thread-safe |
-| `removeAll()` | Any thread | Thread-safe |
-| `count` | Any thread | Thread-safe |
-
-**Locks used:**
-- `lock`: OSAllocatedUnfairLock<State>
-
-**Design notes:**
-- Doubly linked list + dictionary for O(1) get/set
-- Lock protects all mutations
-
----
-
-## Best Practices
-
-### 1. Never Access @MainActor Properties from Render Thread
-
-```swift
-// ❌ WRONG - data race
-nonisolated func draw(...) {
-    let geometry = currentGeometry  // Direct access to @MainActor property
-}
-
-// ✅ CORRECT - use snapshot
-nonisolated func draw(...) {
-    guard let snapshot = snapshotLock.withLock({ $0 }) else { return }
-    // Use snapshot data...
-}
-```
-
-### 2. Always Use SnapshotBuilder for RenderSnapshot
-
-```swift
-// ❌ WRONG - manual snapshot construction
-let snapshot = RenderSnapshot(
-    rotation: rotation,
-    uniforms: uniforms,
-    ...
-)
-
-// ✅ CORRECT - use builder
-let snapshot = SnapshotBuilder.build(
-    geometry: geometry,
-    pipeline: pipeline,
-    rotation: rotation,
-    ...
-)
-```
-
-### 3. Actor Properties Require `await`
-
-```swift
-// ❌ WRONG - missing await
-let texture = textureRepository.texture
-
-// ✅ CORRECT
-let texture = await textureRepository.getTexture()
-
-// ✅ CORRECT - nonisolated property
-let placeholder = textureRepository.placeholder  // No await needed
-```
-
-### 4. Thread-Safe State Access
-
-```swift
-// ✅ CameraComponent - returns value type copy
-let cameraState = cameraComponent.getStateSnapshot()
-let viewMatrix = cameraComponent.computeViewMatrix(for: cameraState)
-
-// ✅ RenderTimingComponent - thread-safe accessors
-let deltaTime = timingComponent.deltaTime
-let fps = timingComponent.currentFPS
-```
-
-### 5. Cleanup is Idempotent
-
-```swift
-// ✅ Safe to call multiple times
-renderer.cleanup()
-renderer.cleanup()  // No-op, guaranteed by cleanupLock
-```
-
----
-
-## Debugging Thread Safety Issues
-
-### Common Symptoms
-
-1. **Crash with "Simultaneous accesses"**
-   - Check for direct access to @MainActor properties from nonisolated context
-   - Verify all mutations go through locks or actor boundaries
-
-2. **Stale data in render loop**
-   - Ensure snapshot is rebuilt before each frame
-   - Verify atomic swap via snapshotLock
-
-3. **Actor reentrancy issues**
-   - Check for `await` boundaries in actor methods
-   - Consider using `nonisolated` for read-only accessors
-
-### Tools
-
-1. **Thread Sanitizer** (Xcode → Edit Scheme → Diagnostics → Thread Sanitizer)
-   - Detects data races at runtime
-
-2. **OSAllocatedUnfairLock Callbacks**
-   ```swift
-   let lock = OSAllocatedUnfairLock(initialState: State())
-   lock.withLock { state in
-       // Add breakpoint here to inspect lock holder
-   }
-   ```
-
-3. **Actor Isolation Warnings**
-   - Enable strict concurrency checking in build settings
-   - Xcode will warn about actor isolation violations
-
----
-
-## Migration Guide (Pre-Refactoring → Post-Refactoring)
-
-### Old Code
-
-```swift
-// Direct property access
-func draw(...) {
-    let geometry = currentGeometry  // @MainActor property
-    let pipeline = currentPipeline
-    // ...
-}
-```
-
-### New Code
-
-```swift
-// Snapshot-based access
-nonisolated func draw(...) {
-    guard let snapshot = snapshotLock.withLock({ $0 }) else { return }
-    // Use snapshot data - no @MainActor hop needed
-}
-```
-
-### Old Code
-
-```swift
-// Manual matrix calculation
-func updateViewMatrix() -> float4x4 {
-    renderStateLock.withLock { _ in
-        computeViewMatrix(for: cameraState)
-    }
-}
-```
-
-### New Code
-
-```swift
-// Delegate to CameraComponent
-func updateViewMatrix() -> float4x4 {
-    let state = cameraComponent.getStateSnapshot()
-    return cameraComponent.computeViewMatrix(for: state)
-}
-```
-
----
-
-## Summary
-
-| Component | Concurrency Model | Key Lock/Mechanism |
-|-----------|------------------|---------------------|
-| BaseRenderer | @MainActor + snapshot | snapshotLock, cleanupLock, renderStateLock |
-| CameraComponent | Lock-based | OSAllocatedUnfairLock<CameraState> |
-| RenderTimingComponent | Lock-based | OSAllocatedUnfairLock<State> |
-| SnapshotBuilder | Stateless | None (pure functions) |
-| TextureRepository | Actor | Actor isolation + nonisolated placeholder |
-| GeometryRegistry | Actor | Actor isolation |
-| PipelineManager | Lock-based (internal) | LRUCache with OSAllocatedUnfairLock |
-| LRUCache | Lock-based | OSAllocatedUnfairLock<State> |
-
-**Key Principle:** Main thread mutates, render thread reads snapshots. No exceptions.
+Run the suite with Thread Sanitizer for shared-memory races. Keep the ordering tests as well because a logically stale write can be synchronized and still violate the cache contract.

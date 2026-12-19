@@ -113,7 +113,6 @@
 			buildPhases = (
 				BF6657262CD0FACB00AF8C41 /* Sources */,
 				BF6657272CD0FACB00AF8C41 /* Frameworks */,
-				BF66573B2CD0FACC00AF8C41 /* ShellScript */,
 				BF6657282CD0FACB00AF8C41 /* Resources */,
 			);
 			buildRules = (
@@ -150,6 +149,7 @@
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
+				ru,
 				Base,
 			);
 			mainGroup = BF6657212CD0FACB00AF8C41;
@@ -181,24 +181,6 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
-
-/* Begin PBXShellScriptBuildPhase section */
-		BF66573B2CD0FACC00AF8C41 /* ShellScript */ = {
-			isa = PBXShellScriptBuildPhase;
-			alwaysOutOfDate = 1;
-			buildActionMask = 2147483647;
-			files = (
-			);
-			inputPaths = (
-			);
-			outputPaths = (
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-			shellPath = /bin/sh;
-			shellScript = "# SwiftLint\n# Run manually with: swiftlint lint\n";
-			showEnvVarsInLog = 0;
-		};
-/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		A10000000000000000000004 /* Sources */ = {

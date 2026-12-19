@@ -22,29 +22,25 @@ final class SettingsViewModel {
         }
     }
     
+    private var storedFrameRate: Int
     var targetFrameRate: Int {
-        didSet {
-            let validatedValue = Self.validatedFrameRate(targetFrameRate)
-            if targetFrameRate != validatedValue {
-                targetFrameRate = validatedValue
-                return
-            }
-
-            guard !isApplyingStoredSettings, oldValue != targetFrameRate else { return }
-            saveSettings()
+        get { storedFrameRate }
+        set {
+            let value = Self.validatedFrameRate(newValue)
+            guard value != storedFrameRate else { return }
+            storedFrameRate = value
+            if !isApplyingStoredSettings { saveSettings() }
         }
     }
 
+    private var storedSensitivity: Double
     var rotationSensitivity: Double {
-        didSet {
-            let validatedValue = Self.validatedSensitivity(rotationSensitivity)
-            if rotationSensitivity != validatedValue {
-                rotationSensitivity = validatedValue
-                return
-            }
-
-            guard !isApplyingStoredSettings, oldValue != rotationSensitivity else { return }
-            saveSettings()
+        get { storedSensitivity }
+        set {
+            let value = Self.validatedSensitivity(newValue)
+            guard value != storedSensitivity else { return }
+            storedSensitivity = value
+            if !isApplyingStoredSettings { saveSettings() }
         }
     }
 
@@ -65,8 +61,8 @@ final class SettingsViewModel {
         self.settingsService = settingsService
         let settings = settingsService.load()
         self.appearance = settings.appearance
-        self.targetFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
-        self.rotationSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
+        self.storedFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
+        self.storedSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
     }
 
     // MARK: - Settings Management
@@ -75,8 +71,8 @@ final class SettingsViewModel {
         let settings = settingsService.load()
         isApplyingStoredSettings = true
         appearance = settings.appearance
-        targetFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
-        rotationSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
+        targetFrameRate = settings.targetFrameRate
+        rotationSensitivity = settings.rotationSensitivity
         isApplyingStoredSettings = false
     }
 

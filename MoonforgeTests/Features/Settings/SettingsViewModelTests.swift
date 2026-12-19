@@ -25,6 +25,23 @@ struct SettingsViewModelTests {
     }
 
     @Test
+    func testOnlyChangesToValidatedValuesAreSaved() {
+        let service = InMemorySettingsService()
+        let viewModel = SettingsViewModel(settingsService: service)
+        var saves: [Settings] = []
+        service.onSave = { saves.append($0) }
+        viewModel.rotationSensitivity = 1
+        viewModel.rotationSensitivity = 2
+        viewModel.targetFrameRate = 999
+        #expect(saves.count == 1)
+        #expect(saves.first?.rotationSensitivity == Settings.rotationSensitivityRange.upperBound)
+        viewModel.targetFrameRate = 30
+        viewModel.targetFrameRate = 999
+        #expect(saves.count == 3)
+        #expect(saves.last?.targetFrameRate == Settings.default.targetFrameRate)
+    }
+
+    @Test
     func testAutoSavesOnChange() async {
         let service = InMemorySettingsService(
             initial: Settings(appearance: .light, targetFrameRate: 60)

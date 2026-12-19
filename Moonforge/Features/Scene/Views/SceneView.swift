@@ -20,6 +20,7 @@ struct SceneView: View {
     var onError: ((Error) -> Void)?
     @Environment(\.scenePhase) private var scenePhase
     @State private var isDebugPanelVisible = false
+    private static let panelDetent = PresentationDetent.height(360)
 
     private var isSceneActive: Bool {
         scenePhase == .active && isScenePresented
@@ -83,7 +84,10 @@ struct SceneView: View {
                             fpsBadge
                             Spacer()
                             if let onOpenSettings {
-                                Button(action: onOpenSettings) {
+                                Button {
+                                    isDebugPanelVisible = false
+                                    onOpenSettings()
+                                } label: {
                                     Image(systemName: "gearshape")
                                         .padding()
                                         .background(Color.black.opacity(0.6))
@@ -121,9 +125,9 @@ struct SceneView: View {
                         topPadding: 12,
                         contentLeadingPadding: 4
                     )
-                    .presentationDetents([.height(280)])
+                    .presentationDetents([Self.panelDetent, .large])
                     .presentationDragIndicator(.visible)
-                    .presentationBackgroundInteraction(.enabled(upThrough: .height(280)))
+                    .presentationBackgroundInteraction(.enabled(upThrough: Self.panelDetent))
                 }
             }
         }
@@ -134,6 +138,9 @@ struct SceneView: View {
         .statusBarHidden(true)
         .onDisappear {
             viewModel.stopDebugPolling()
+        }
+        .onChange(of: isScenePresented) { _, isPresented in
+            if !isPresented { isDebugPanelVisible = false }
         }
         .onChange(of: isDebugPanelVisible) { _, isVisible in
             if isVisible, isSceneActive {

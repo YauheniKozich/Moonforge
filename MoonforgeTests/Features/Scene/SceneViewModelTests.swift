@@ -49,6 +49,14 @@ struct SceneViewModelTests {
 
     // MARK: - Error Handling Tests
 
+    @Test
+    func testMissingGeometryUsesSameLocalizedMessageAcrossLayers() {
+        let name = "MissingModel"
+        let message = GeometryRegistryError.notFound(name).localizedDescription
+        #expect(message == SceneServiceError.geometryNotFound(name).localizedDescription)
+        #expect(message.contains(name))
+    }
+
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
     func testSetError() throws {
         let viewModel = try makeSceneViewModelForTests()
@@ -63,6 +71,53 @@ struct SceneViewModelTests {
         viewModel.setError("Test error")
         viewModel.clearError()
         #expect(viewModel.errorMessage == nil)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func testEnvironmentErrorSurvivesGeometrySelection() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        renderer.delegate?.renderer(renderer, didFailWithError: MetalError.libraryCreationFailed)
+        viewModel.selectGeometry("model")
+        await viewModel.geometryTask?.value
+        #expect(viewModel.selectedGeometry == "model")
+        #expect(viewModel.errorMessage == MetalError.libraryCreationFailed.localizedDescription)
+        viewModel.retry()
+        #expect(viewModel.setupAttempt == 1)
+        #expect(viewModel.errorMessage == nil)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func testSuccessfulSwitchKeepsEnvironmentFailureReceivedDuringLoad() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        renderer.beforeSwitch = { [weak renderer] _ in
+            guard let renderer else { return }
+            renderer.delegate?.renderer(renderer, didFailWithError: MetalError.libraryCreationFailed)
+        }
+        viewModel.selectGeometry("model")
+        await viewModel.geometryTask?.value
+        #expect(viewModel.selectedGeometry == "model")
+        #expect(viewModel.errorMessage == MetalError.libraryCreationFailed.localizedDescription)
+        viewModel.retry()
+        #expect(viewModel.setupAttempt == 1)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func testEnvironmentFailureDuringSwitchTakesPriorityOverGeometryRetry() async throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        renderer.beforeSwitch = { [weak renderer] _ in
+            guard let renderer else { return }
+            renderer.delegate?.renderer(renderer, didFailWithError: MetalError.libraryCreationFailed)
+            throw MetalError.modelLoadingFailed("Missing")
+        }
+        viewModel.selectGeometry("model")
+        await viewModel.geometryTask?.value
+        #expect(viewModel.errorMessage == MetalError.libraryCreationFailed.localizedDescription)
+        viewModel.retry()
+        #expect(viewModel.setupAttempt == 1)
+        #expect(renderer.requests == ["model"])
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
@@ -114,7 +169,7 @@ struct SceneViewModelTests {
     func testInitialModelFailureRetriesSceneSetup() throws {
         let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
         let viewModel = try makeSceneViewModelForTests(renderer: renderer)
-        renderer.delegate?.renderer(renderer, didFailWithError: MetalError.modelLoadingFailed("Initial model"))
+        renderer.delegate?.renderer(renderer, didFailGeometryWithError: MetalError.modelLoadingFailed("Initial model"))
         #expect(viewModel.errorMessage != nil)
         viewModel.retry()
         viewModel.retry()
@@ -138,7 +193,8 @@ struct SceneViewModelTests {
             Issue.record("Wrong error")
             return
         }
-        #expect(viewModel.errorMessage == "Renderer setup failed: Failed to create Metal library")
+        let expected = AppError.rendererSetupFailed(MetalError.libraryCreationFailed).localizedDescription
+        #expect(viewModel.errorMessage == expected)
         renderer.setupError = nil
         viewModel.retry()
         coordinator.setup(renderer: renderer, mtkView: view, attempt: viewModel.setupAttempt)
@@ -265,6 +321,29 @@ struct SceneViewModelTests {
         )
         #expect(manager.pipelineCacheCount == 1)
         #expect(asyncPipeline === syncPipeline)
+    }
+
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func testSnapshotRecoversAfterEmptyDrawable() throws {
+        let device = try requireTestMetalDevice()
+        let queue = try #require(device.makeCommandQueue())
+        let renderer = SceneRenderer(commandQueue: queue, logger: TestMetalLogger(), configuration: .default)
+        defer { renderer.cleanup() }
+        let view = MTKView(frame: CGRect(x: 0, y: 0, width: 64, height: 64), device: device)
+        view.depthStencilPixelFormat = .depth32Float
+        try renderer.setup(metalView: view)
+        let size = CGSize(width: 64, height: 64)
+        renderer.updateDrawableSize(size)
+        renderer.switchGeometry(to: try CubeGeometry(device: device))
+        #expect(renderer.debugInfo.snapshotReady)
+        for empty in [CGSize.zero, CGSize(width: 0, height: 64), CGSize(width: 64, height: 0)] {
+            renderer.updateDrawableSize(empty)
+            renderer.updateRenderSnapshot(for: view)
+            #expect(!renderer.debugInfo.snapshotReady)
+            renderer.updateDrawableSize(size)
+            renderer.updateRenderSnapshot(for: view)
+            #expect(renderer.debugInfo.snapshotReady)
+        }
     }
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))

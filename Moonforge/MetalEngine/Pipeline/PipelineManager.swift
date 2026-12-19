@@ -16,7 +16,7 @@ import os.lock
 final class PipelineManager: @unchecked Sendable {
     private enum PipelineRequest {
         case cached(MTLRenderPipelineState)
-        case uncached(cacheKey: String, descriptor: MTLRenderPipelineDescriptor)
+        case uncached(cacheKey: String, descriptor: MTLRenderPipelineDescriptor, generation: UInt64)
     }
 
     private let device: MTLDevice
@@ -24,12 +24,22 @@ final class PipelineManager: @unchecked Sendable {
     private let pipelineCache = LRUCache<String, MTLRenderPipelineState>(
         capacity: MetalConfiguration.Performance.pipelineCacheLimit
     )
-    private let depthStencilLock = OSAllocatedUnfairLock(initialState: [MTLPixelFormat: MTLDepthStencilState]())
+    private struct CacheState {
+        var generation: UInt64 = 0
+        var depthStates: [MTLPixelFormat: MTLDepthStencilState] = [:]
+    }
+
+    private let cacheLock = OSAllocatedUnfairLock(initialState: CacheState())
+    private let compile: @Sendable (MTLRenderPipelineDescriptor) async throws -> MTLRenderPipelineState
 
     // MARK: - Initialization
 
-    init(device: MTLDevice) {
+    init(
+        device: MTLDevice,
+        compile: (@Sendable (MTLRenderPipelineDescriptor) async throws -> MTLRenderPipelineState)? = nil
+    ) {
         self.device = device
+        self.compile = compile ?? { try await device.makeRenderPipelineState(descriptor: $0) }
     }
 
     var pipelineCacheCount: Int {
@@ -59,9 +69,10 @@ final class PipelineManager: @unchecked Sendable {
         case .cached(let cached):
             return cached
 
-        case .uncached(let cacheKey, let descriptor):
+        case .uncached(let cacheKey, let descriptor, let generation):
             let pipelineState = try device.makeRenderPipelineState(descriptor: descriptor)
-            return storePipeline(pipelineState, forKey: cacheKey, depthStencilPixelFormat: depthStencilPixelFormat)
+            _ = depthStencilState(for: depthStencilPixelFormat, generation: generation)
+            return try storePipeline(pipelineState, forKey: cacheKey, generation: generation)
         }
     }
 
@@ -87,10 +98,11 @@ final class PipelineManager: @unchecked Sendable {
         case .cached(let cached):
             return cached
 
-        case .uncached(let cacheKey, let descriptor):
-            let pipelineState = try await device.makeRenderPipelineState(descriptor: descriptor)
+        case .uncached(let cacheKey, let descriptor, let generation):
+            let pipelineState = try await compile(descriptor)
             try Task.checkCancellation()
-            return storePipeline(pipelineState, forKey: cacheKey, depthStencilPixelFormat: depthStencilPixelFormat)
+            _ = depthStencilState(for: depthStencilPixelFormat, generation: generation)
+            return try storePipeline(pipelineState, forKey: cacheKey, generation: generation)
         }
     }
 
@@ -102,6 +114,7 @@ final class PipelineManager: @unchecked Sendable {
         sampleCount: Int,
         isBlendingEnabled: Bool
     ) -> PipelineRequest {
+        let generation = cacheLock.withLock { $0.generation }
         let cacheKey = makePipelineKey(
             shaders: shaders,
             vertexDescriptor: vertexDescriptor,
@@ -125,42 +138,40 @@ final class PipelineManager: @unchecked Sendable {
             isBlendingEnabled: isBlendingEnabled
         )
 
-        return .uncached(cacheKey: cacheKey, descriptor: descriptor)
+        return .uncached(cacheKey: cacheKey, descriptor: descriptor, generation: generation)
     }
 
     private func storePipeline(
         _ pipelineState: MTLRenderPipelineState,
         forKey cacheKey: String,
-        depthStencilPixelFormat: MTLPixelFormat
-    ) -> MTLRenderPipelineState {
-        if let existing = pipelineCache.value(forKey: cacheKey) {
-            _ = depthStencilState(for: depthStencilPixelFormat)
-            return existing
+        generation: UInt64
+    ) throws -> MTLRenderPipelineState {
+        try cacheLock.withLock { state in
+            guard state.generation == generation else { throw CancellationError() }
+            if let existing = pipelineCache.value(forKey: cacheKey) { return existing }
+            pipelineCache.setValue(pipelineState, forKey: cacheKey)
+            return pipelineState
         }
-        pipelineCache.setValue(pipelineState, forKey: cacheKey)
-        _ = depthStencilState(for: depthStencilPixelFormat)
-        return pipelineState
     }
 
     func depthStencilState(for pixelFormat: MTLPixelFormat) -> MTLDepthStencilState? {
-        // Проверяем кэш первым
-        let cached = depthStencilLock.withLock { $0[pixelFormat] }
+        depthStencilState(for: pixelFormat, generation: cacheLock.withLock { $0.generation })
+    }
 
-        if let cached = cached {
-            return cached
+    private func depthStencilState(for pixelFormat: MTLPixelFormat, generation: UInt64) -> MTLDepthStencilState? {
+        let cached = cacheLock.withLock { $0.depthStates[pixelFormat] }
+        if let cached { return cached }
+
+        let descriptor = MTLDepthStencilDescriptor()
+        descriptor.depthCompareFunction = .less
+        descriptor.isDepthWriteEnabled = true
+        guard let depth = device.makeDepthStencilState(descriptor: descriptor) else { return nil }
+        return cacheLock.withLock { state in
+            guard state.generation == generation else { return nil }
+            if let existing = state.depthStates[pixelFormat] { return existing }
+            state.depthStates[pixelFormat] = depth
+            return depth
         }
-
-        // Создаём новый state
-        let depthDesc = MTLDepthStencilDescriptor()
-        depthDesc.depthCompareFunction = .less
-        depthDesc.isDepthWriteEnabled = true
-        let state = device.makeDepthStencilState(descriptor: depthDesc)
-
-        // Кэшируем результат
-        if let state {
-            depthStencilLock.withLock { $0[pixelFormat] = state }
-        }
-        return state
     }
 
     private func makePipelineKey(
@@ -235,7 +246,10 @@ final class PipelineManager: @unchecked Sendable {
     // MARK: - Cleanup
 
     func cleanup() {
-        pipelineCache.removeAll()
-        depthStencilLock.withLock { $0.removeAll() }
+        cacheLock.withLock { state in
+            state.generation &+= 1
+            pipelineCache.removeAll()
+            state.depthStates.removeAll()
+        }
     }
 }

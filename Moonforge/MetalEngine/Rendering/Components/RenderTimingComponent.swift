@@ -21,7 +21,7 @@ final class RenderTimingComponent: Sendable {
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
 
     private struct State {
-        var lastUpdateTime: CFTimeInterval = 0
+        var lastUpdateTime: CFTimeInterval?
         var deltaTime: Float = 0
         var frameCount: Int = 0
         var fpsUpdateTime: CFTimeInterval = 0
@@ -52,12 +52,12 @@ final class RenderTimingComponent: Sendable {
         updateFrame().deltaTime
     }
 
-    func updateFrame() -> (deltaTime: Float, updatedFPS: Double?) {
+    func updateFrame(at timestamp: CFTimeInterval? = nil) -> (deltaTime: Float, updatedFPS: Double?) {
         stateLock.withLock { state in
-            let currentTime = CACurrentMediaTime()
+            let currentTime = timestamp ?? CACurrentMediaTime()
 
             // Initialize on first call
-            if state.lastUpdateTime == 0 {
+            guard let lastUpdateTime = state.lastUpdateTime else {
                 state.lastUpdateTime = currentTime
                 state.deltaTime = targetFrameTime
                 state.fpsUpdateTime = currentTime
@@ -65,7 +65,7 @@ final class RenderTimingComponent: Sendable {
             }
 
             // Calculate delta time
-            var deltaTime = Float(currentTime - state.lastUpdateTime)
+            var deltaTime = Float(currentTime - lastUpdateTime)
 
             // Cap delta time to avoid large jumps (e.g., after app suspension)
             let maxDelta = targetFrameTime * 2
@@ -106,11 +106,7 @@ final class RenderTimingComponent: Sendable {
     /// Вызывать при переходе в background или при необходимости перекалибровки
     func reset() {
         stateLock.withLock { state in
-            state.lastUpdateTime = 0
-            state.deltaTime = 0
-            state.frameCount = 0
-            state.fpsUpdateTime = 0
-            state.currentFPS = 0
+            state = State()
         }
     }
 }

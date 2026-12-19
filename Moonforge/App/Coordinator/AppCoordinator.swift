@@ -90,7 +90,7 @@ final class AppCoordinator: Coordinator {
         // SceneView owns the retry action for setup failures.
         if case .rendererSetupFailed = appError { return }
         if appError.isRecoverable {
-            navigationState.push(.error(appError.errorDescription ?? "Unknown error"))
+            navigationState.push(.error(appError.errorDescription ?? String(localized: "Unknown error")))
         } else {
             logger.log("Fatal error: \(appError)", level: .error)
         }

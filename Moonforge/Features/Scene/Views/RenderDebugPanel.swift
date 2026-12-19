@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct RenderDebugPanel: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private static let highlight = Color(red: 0.47, green: 0.95, blue: 0.82)
     let fps: Double?
     let info: RenderDebugInfo?
     let availableGeometries: [String]
@@ -43,37 +45,15 @@ struct RenderDebugPanel: View {
                     .font(.system(.caption, design: .rounded))
                     .foregroundStyle(.white.opacity(0.9))
 
-                debugRow(label: "FPS", value: fps.map { String(format: "%.1f", $0) } ?? "-")
-                debugRow(label: "Session", value: info.map { String($0.sessionId.prefix(8)) } ?? "-")
-                debugRow(label: "Geometry", value: info?.geometryName ?? "-",
-                         tint: info != nil ? .green : nil,
-                         underline: info != nil)
-                debugRow(label: "Pipelines", value: info.map { String($0.pipelineCacheCount) } ?? "-")
-                debugRow(label: "Snapshot", value: info.map { $0.snapshotReady ? "ready" : "waiting" } ?? "-")
-                debugRow(label: "Texture", value: info.map { $0.textureReady ? "ready" : "none" } ?? "-")
-                debugRow(label: "Model",
-                         value: info.map { $0.modelStatus.rawValue } ?? "-",
-                         tint: info.map { statusColor($0.modelStatus) })
-                debugRow(label: "Submeshes",
-                         value: info.map { "\($0.submeshCount) (\($0.texturedSubmeshCount) textured)" } ?? "-",
-                         tint: info.map { $0.submeshCount > 0 ? .cyan : .white.opacity(0.7) })
-                debugRow(label: "CamZ",
-                         value: info.map { String(format: "%.2f", $0.cameraDistance) } ?? "-")
+                Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 4) {
+                    metrics
+                }
+
                 if let onToggleModelTexture {
-                    HStack(spacing: 4) {
+                    HStack {
                         Text("ModelTex:")
-                            .foregroundStyle(.white.opacity(0.7))
-                            .frame(width: 62, alignment: .leading)
-                        Button {
-                            onToggleModelTexture()
-                        } label: {
-                            Text(modelTextureEnabled ? "on" : "off")
-                                .foregroundStyle(modelTextureEnabled ? .green : .white)
-                                .underline(modelTextureEnabled, color: .green)
-                                .padding(.vertical, 2)
-                                .padding(.horizontal, 5)
-                                .background(Color.white.opacity(modelTextureEnabled ? 0.12 : 0.06))
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        Button(action: onToggleModelTexture) {
+                            controlLabel(modelTextureEnabled ? "on" : "off", selected: modelTextureEnabled)
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Toggle model texture")
@@ -82,33 +62,24 @@ struct RenderDebugPanel: View {
                 }
 
                 if !availableGeometries.isEmpty, let onSelectGeometry {
-                    HStack(spacing: 4) {
-                        Text("Select:")
-                            .foregroundStyle(.white.opacity(0.7))
-                        ForEach(availableGeometries, id: \.self) { name in
-                            Button {
-                                onSelectGeometry(name)
-                            } label: {
-                                Text(name)
-                                    .foregroundStyle(name == selectedGeometry ? .green : .white)
-                                    .underline(name == selectedGeometry, color: .green)
-                                    .padding(.vertical, 2)
-                                    .padding(.horizontal, 5)
-                                    .background(Color.white.opacity(name == selectedGeometry ? 0.12 : 0.06))
-                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Select geometry: \(name)")
-                            .accessibilityValue(name == selectedGeometry ? "selected" : "not selected")
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            Text("Select:")
+                            geometryButtons(onSelectGeometry)
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Select:")
+                            geometryButtons(onSelectGeometry)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .foregroundStyle(.white)
             .padding(.leading, contentLeadingPadding)
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.black.opacity(0.65))
+            .background(Color.black.opacity(0.9))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -123,25 +94,72 @@ struct RenderDebugPanel: View {
         }
     }
 
+    @ViewBuilder
+    private var metrics: some View {
+        debugRow(label: "FPS", value: fps.map { String(format: "%.1f", $0) } ?? "-")
+        debugRow(label: "Session", value: info.map { String($0.sessionId.prefix(8)) } ?? "-")
+        debugRow(label: "Geometry", value: info?.geometryName ?? "-",
+                 tint: info != nil ? Self.highlight : nil)
+        debugRow(label: "Pipelines", value: info.map { String($0.pipelineCacheCount) } ?? "-")
+        debugRow(label: "Snapshot", value: info.map { $0.snapshotReady ? "ready" : "waiting" } ?? "-")
+        debugRow(label: "Texture", value: info.map { $0.textureReady ? "ready" : "none" } ?? "-")
+        debugRow(label: "Model",
+                 value: info.map { $0.modelStatus.rawValue } ?? "-",
+                 tint: info.map { statusColor($0.modelStatus) })
+        debugRow(label: "Submeshes",
+                 value: info.map { "\($0.submeshCount) (\($0.texturedSubmeshCount) textured)" } ?? "-")
+        debugRow(label: "CamZ",
+                 value: info.map { String(format: "%.2f", $0.cameraDistance) } ?? "-")
+    }
+
+    private func geometryButtons(_ select: @escaping (String) -> Void) -> some View {
+        ForEach(availableGeometries, id: \.self) { name in
+            Button {
+                select(name)
+            } label: {
+                controlLabel(name, selected: name == selectedGeometry)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Select geometry: \(name)")
+            .accessibilityValue(name == selectedGeometry ? "selected" : "not selected")
+        }
+    }
+
+    private func controlLabel(_ title: String, selected: Bool) -> some View {
+        Text(title)
+            .fontWeight(selected ? .bold : .regular)
+            .padding(.horizontal, 10)
+            .frame(minWidth: 44, minHeight: 44)
+            .foregroundStyle(selected ? .black : .white)
+            .background(selected ? Self.highlight : Color.white.opacity(0.16), in: RoundedRectangle(cornerRadius: 8))
+            .contentShape(Rectangle())
+    }
+
+    @ViewBuilder
     private func debugRow(
         label: String,
         value: String,
-        tint: Color? = nil,
-        underline: Bool = false
+        tint: Color? = nil
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("\(label):")
-                .foregroundStyle(.white.opacity(0.7))
-                .frame(width: 62, alignment: .leading)
-            Text(value)
-                .foregroundStyle(tint ?? .white)
-                .underline(underline, color: tint ?? .white)
+        let title = Text("\(label):").foregroundStyle(.white.opacity(0.8))
+        let detail = Text(value)
+            .foregroundStyle(tint ?? .white)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading) {
+                title
+                detail
+            }
+        } else {
+            GridRow(alignment: .firstTextBaseline) {
+                title.fixedSize(horizontal: true, vertical: false)
+                detail
+            }
         }
     }
 
     private func statusColor(_ status: ModelLoadStatus) -> Color {
         switch status {
-        case .ok:                                    return .green
+        case .ok:                                    return Self.highlight
         case .missingAttributes:                     return .yellow
         case .missing, .unsupportedIndexType, .failed: return .red
         case .loading:                               return .orange

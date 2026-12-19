@@ -188,11 +188,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         let bloom = try BloomPostProcessor(device: device, library: library, format: metalView.colorPixelFormat)
         frameRenderer.bloomLock.withLock { $0 = bloom }
 
-        let textureName = MetalConfiguration.Resources.textureName
-        let textureExtension = MetalConfiguration.Resources.textureExtension
-        let hasDefaultTexture = Bundle.main.url(forResource: textureName, withExtension: textureExtension) != nil
-            || Bundle.main.url(forResource: textureName, withExtension: textureExtension, subdirectory: "Textures") != nil
-        if hasDefaultTexture {
+        if textureRepository.hasBundledTexture {
             textureLoadTask = Task { [weak self] in
                 guard let self else { return }
                 _ = await self.textureRepository.loadTexture()
@@ -334,7 +330,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         geometrySwitchError = error
         modelLoadStatus = ModelLoadStatus.from(error: error)
         logger.log("Geometry switch failed: \(error)", level: .error)
-        delegate?.renderer(self, didFailWithError: error)
+        delegate?.renderer(self, didFailGeometryWithError: error)
     }
 
     func setMinimumCameraHeight(_ height: Float) {
@@ -437,6 +433,11 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     func updateRenderSnapshot(for view: MTKView) {
         let currentDrawableSize = drawableSizeLock.withLock { $0 }
+        guard currentDrawableSize.width > 0, currentDrawableSize.height > 0 else {
+            frameRenderer.snapshotLock.withLock { $0 = nil }
+            needsSnapshotRebuild = true
+            return
+        }
         guard needsSnapshotRebuild || zoom.isZoomAnimating || currentDrawableSize != lastSnapshotDrawableSize else {
             return
         }

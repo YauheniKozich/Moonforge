@@ -11,7 +11,7 @@ import Foundation
 // MARK: - Texture Loading Protocol
 
 /// Protocol for loading textures from various sources
-protocol TextureLoading {
+protocol TextureLoading: Sendable {
     /// Загрузить текстуру из URL
     func load(from url: URL) async throws -> MTLTexture
     func load(named name: String, bundle: Bundle) async throws -> MTLTexture
@@ -25,7 +25,7 @@ extension TextureLoading {
 // MARK: - Texture Caching Protocol
 
 /// Protocol for caching textures with LRU eviction
-protocol TextureCaching {
+protocol TextureCaching: Sendable {
     associatedtype Key: Hashable
     associatedtype Value: AnyObject
 
@@ -49,7 +49,7 @@ protocol TextureCaching {
 }
 
 /// Concrete type-erased texture cache for common String -> MTLTexture use case
-protocol StringTextureCaching {
+protocol StringTextureCaching: Sendable {
     func get(_ key: String) -> MTLTexture?
     func set(_ key: String, texture: MTLTexture)
     func remove(_ key: String)
@@ -62,12 +62,12 @@ protocol StringTextureCaching {
 
 /// Type-erased wrapper for any TextureCaching with String keys
 final class AnyTextureCache: StringTextureCaching {
-    private let _get: (String) -> MTLTexture?
-    private let _set: (String, MTLTexture) -> Void
-    private let _remove: (String) -> Void
-    private let _clear: () -> Void
-    private let _count: () -> Int
-    private let _capacity: () -> Int
+    private let _get: @Sendable (String) -> MTLTexture?
+    private let _set: @Sendable (String, MTLTexture) -> Void
+    private let _remove: @Sendable (String) -> Void
+    private let _clear: @Sendable () -> Void
+    private let _count: @Sendable () -> Int
+    private let _capacity: @Sendable () -> Int
 
     init<C: TextureCaching>(_ cache: C) where C.Key == String, C.Value == MTLTexture {
         _get = cache.get
@@ -101,7 +101,7 @@ final class AnyTextureCache: StringTextureCaching {
 // MARK: - Texture Factory Protocol
 
 /// Protocol for creating procedural textures programmatically
-protocol TextureFactory {
+protocol TextureFactory: Sendable {
     /// Создать fallback текстуру
     func createFallback(size: Int) -> MTLTexture?
 

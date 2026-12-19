@@ -58,9 +58,9 @@ struct SceneMetalView: UIViewRepresentable {
         context.coordinator.attach(metalView: metalView)
 
         metalView.isAccessibilityElement = true
-        metalView.accessibilityLabel = "3D Scene"
-        metalView.accessibilityHint = "Drag to orbit camera, pinch to zoom"
-        metalView.accessibilityValue = "3D object visualization"
+        metalView.accessibilityLabel = String(localized: "3D Scene")
+        metalView.accessibilityHint = String(localized: "Drag to orbit camera, pinch to zoom")
+        metalView.accessibilityValue = String(localized: "3D object visualization")
 
         let interactionView = InteractionCaptureView(frame: .zero)
         interactionView.translatesAutoresizingMaskIntoConstraints = false

@@ -183,6 +183,51 @@ struct SnapshotBuilderTests {
     }
 
     @Test
+    func testFrameSubmissionRequiresEnvironment() async throws {
+        let device = try requireDevice()
+        let library = try device.makeDefaultLibrary(bundle: .main)
+        let renderer = FrameRenderer()
+        let snapshot = try await makeRainTestSnapshot(device: device, mainLibrary: library)
+        renderer.snapshotLock.withLock { $0 = snapshot }
+        let layer = CAMetalLayer()
+        layer.device = device
+        layer.drawableSize = CGSize(width: 128, height: 128)
+        let drawable = try #require(layer.nextDrawable())
+        let bloom = try BloomPostProcessor(device: device, library: library, format: layer.pixelFormat)
+        renderer.bloomLock.withLock { $0 = bloom }
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture = drawable.texture
+        let queue = try #require(device.makeCommandQueue())
+        let submitted = renderer.submit(
+            drawable: drawable, renderPassDescriptor: pass, commandQueue: queue, transparentDepthStencil: nil
+        )
+        #expect(!submitted)
+    }
+
+    @Test
+    func testBloomHandlesMissingAndSinglePixelTargets() throws {
+        let device = try requireDevice()
+        let library = try device.makeDefaultLibrary(bundle: .main)
+        let processor = try BloomPostProcessor(device: device, library: library, format: .bgra8Unorm_srgb)
+        let pass = MTLRenderPassDescriptor()
+        #expect(processor.frame(for: pass) == nil)
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .bgra8Unorm_srgb, width: 1, height: 1, mipmapped: false
+        )
+        descriptor.usage = .renderTarget
+        descriptor.storageMode = .private
+        for count in [1, 4] where device.supportsTextureSampleCount(count) {
+            descriptor.textureType = count == 1 ? .type2D : .type2DMultisample
+            descriptor.sampleCount = count
+            pass.colorAttachments[0].texture = device.makeTexture(descriptor: descriptor)
+            let frame = try #require(processor.frame(for: pass))
+            #expect((frame.multisample?.sampleCount ?? 1) == count)
+            #expect(frame.finalBloomTexture.width == 1)
+            #expect(frame.finalBloomTexture.height == 1)
+        }
+    }
+
+    @Test
     func testBloomPostProcessorBuildsPyramidFrameAndEncodes() throws {
         let device = try requireDevice()
         let library = try device.makeDefaultLibrary(bundle: .main)

@@ -65,7 +65,7 @@ final class MTLTextureFactory: TextureFactory {
         blue: Float,
         alpha: Float
     ) -> MTLTexture? {
-        guard size > 0 else { return nil }
+        guard size > 0, red.isFinite, green.isFinite, blue.isFinite, alpha.isFinite else { return nil }
 
         let desc = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: .rgba8Unorm,

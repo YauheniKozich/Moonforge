@@ -1,5 +1,5 @@
 //
-//  MTKTextureLoader.swift
+//  TextureLoader.swift
 //  Moonforge
 //
 //  Created by Yauheni Kozich on 21.03.26.
@@ -12,7 +12,7 @@ import Foundation
 // MARK: - MetalKit Texture Loader Implementation
 
 /// Concrete implementation of TextureLoading using MetalKit's MTKTextureLoader
-final class TextureLoader: TextureLoading, @unchecked Sendable {
+final class TextureLoader: TextureLoading {
     private let device: MTLDevice
 
     init(device: MTLDevice) {
@@ -22,8 +22,11 @@ final class TextureLoader: TextureLoading, @unchecked Sendable {
     // MARK: - TextureLoading Protocol
 
     func load(from url: URL) async throws -> MTLTexture {
+        try Task.checkCancellation()
         let loader = MTKTextureLoader(device: device)
-        return try await loader.newTexture(URL: url, options: options)
+        let texture = try await loader.newTexture(URL: url, options: options)
+        try Task.checkCancellation()
+        return texture
     }
 
     func load(named name: String, bundle: Bundle) async throws -> MTLTexture {
@@ -41,37 +44,10 @@ final class TextureLoader: TextureLoading, @unchecked Sendable {
 
     /// Загрузить текстуру из данных
     func load(from data: Data) async throws -> MTLTexture {
+        try Task.checkCancellation()
         let loader = MTKTextureLoader(device: device)
-        return try await loader.newTexture(data: data, options: options)
-    }
-}
-
-// MARK: - Texture Loading Error
-
-/// Errors that can occur during texture loading
-enum TextureLoadingError: LocalizedError {
-    case unknown
-    case invalidURL
-    case fileNotFound
-    case unsupportedFormat
-    case deviceCreationFailed
-
-    var errorDescription: String? {
-        switch self {
-        case .unknown:
-            return "An unknown error occurred during texture loading"
-
-        case .invalidURL:
-            return "The specified URL is invalid"
-
-        case .fileNotFound:
-            return "The texture file was not found"
-
-        case .unsupportedFormat:
-            return "The texture format is not supported"
-
-        case .deviceCreationFailed:
-            return "Failed to create Metal device for texture loading"
-        }
+        let texture = try await loader.newTexture(data: data, options: options)
+        try Task.checkCancellation()
+        return texture
     }
 }

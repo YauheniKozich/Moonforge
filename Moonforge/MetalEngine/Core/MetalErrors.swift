@@ -22,19 +22,28 @@ enum MetalError: Error, LocalizedError, CustomStringConvertible {
 
     var localizedDescription: String {
         switch self {
-        case .deviceNotFound: return "Metal device not available"
-        case .commandQueueCreationFailed: return "Failed to create command queue"
-        case .libraryCreationFailed: return "Failed to create Metal library"
-        case .shaderFunctionNotFound(let name): return "Shader function '\(name)' not found"
-        case .pipelineCreationFailed(let details): return "Pipeline creation failed: \(details)"
-        case .textureCreationFailed: return "Failed to create texture"
-        case .modelLoadingFailed(let details): return "Model loading failed: \(details)"
-        case .bufferCreationFailed: return "Failed to create buffer"
-        case .samplerCreationFailed: return "Failed to create sampler"
+        case .deviceNotFound: return String(localized: "Metal device not available")
+        case .commandQueueCreationFailed: return String(localized: "Failed to create command queue")
+        case .libraryCreationFailed: return String(localized: "Failed to create Metal library")
+        case .shaderFunctionNotFound(let name): return String(localized: "Shader function '\(name)' not found")
+        case .pipelineCreationFailed: return String(localized: "Failed to create the render pipeline")
+        case .textureCreationFailed: return String(localized: "Failed to create texture")
+        case .modelLoadingFailed: return String(localized: "Failed to load the model")
+        case .bufferCreationFailed: return String(localized: "Failed to create buffer")
+        case .samplerCreationFailed: return String(localized: "Failed to create sampler")
         }
     }
 
     var errorDescription: String? { localizedDescription }
 
-    var description: String { localizedDescription }
+    // Keep diagnostics for logs without exposing untranslated loader details in the UI.
+    var description: String {
+        switch self {
+        case .modelLoadingFailed(let details), .pipelineCreationFailed(let details):
+            return "\(localizedDescription): \(details)"
+
+        default:
+            return localizedDescription
+        }
+    }
 }
