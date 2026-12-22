@@ -159,19 +159,7 @@ final class SceneRenderer: BaseRenderer {
         initialGeometryName = name
     }
 
-    override func switchGeometry(to geometry: GeometrySource) {
-        super.switchGeometry(to: geometry)
-        guard geometrySwitchError == nil else { return }
-        framePedestal()
-    }
-
-    override func resetCamera() {
-        super.resetCamera()
-        framePedestal()
-    }
-
-    private func framePedestal() {
-        // Lower the camera's target slightly to leave room for the pedestal foreground.
-        pan(deltaX: 0, deltaY: MetalConfiguration.Scene.pedestalFramePanY / MetalConfiguration.Camera.panSensitivity)
+    override var initialCameraPanY: Float {
+        MetalConfiguration.Scene.pedestalFramePanY
     }
 }

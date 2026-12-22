@@ -2,42 +2,68 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/portfolio]
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   lint-and-test:
-    name: SwiftLint & iOS Simulator Tests
-    runs-on: macos-15
+    name: SwiftLint, simulator tests and Release
+    runs-on: macos-26
+    defaults:
+      run:
+        shell: bash
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - name: Select latest Xcode
+      - name: Check Xcode, Swift and iOS Simulator SDK
         run: |
-          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
-          echo "Using $XCODE_APP"
-          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
           xcodebuild -version
+          xcrun swiftc --version
+          if ! xcrun --sdk iphonesimulator --show-sdk-path; then
+            echo "::error::Missing iOS Simulator SDK. Check the selected Xcode installation."
+            xcodebuild -showsdks
+            exit 1
+          fi
+          xcrun swiftc -swift-version 6 -typecheck - <<'SWIFT'
+          #if compiler(<6.2)
+          #error("Moonforge requires Xcode 26+ with Swift 6.2+ for @concurrent")
+          #endif
+          SWIFT
+          if ! xcodebuild -showComponent MetalToolchain; then
+            xcodebuild -downloadComponent MetalToolchain
+          fi
 
       - name: SwiftLint
         run: |
-          if ! command -v swiftlint >/dev/null 2>&1; then
+          if ! command -v swiftlint >/dev/null; then
             brew install swiftlint
           fi
+          swiftlint version
           swiftlint lint --strict --no-cache
 
-      - name: Build & Test (Debug)
+      - name: Select an available iPhone
         run: |
-          DESTINATION=$(xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations \
-            | grep "platform:iOS Simulator" \
-            | grep -v "placeholder" \
-            | grep "iPhone" \
-            | head -n 1 \
-            | sed -E 's/.*id:([^,]+),.*/platform=iOS Simulator,id=\1/')
-          echo "Using destination: $DESTINATION"
+          if ! destination=$(xcrun simctl list devices available -j | python3 .github/scripts/simulator.py); then
+            echo "::error::Cannot select an iOS 18+ iPhone. Check installed simulator runtimes."
+            xcrun simctl list runtimes
+            xcrun simctl list devices available
+            exit 1
+          fi
+          xcrun simctl bootstatus "${destination##*=}" -b
+          echo "DESTINATION=$destination" >> "$GITHUB_ENV"
+
+      - name: Test Debug
+        run: |
           xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
             -configuration Debug -destination "$DESTINATION" \
             -parallel-testing-enabled NO test
+
+      - name: Build Release
+        run: |
+          xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+            -configuration Release -destination "$DESTINATION" build

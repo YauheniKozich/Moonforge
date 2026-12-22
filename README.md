@@ -1,4 +1,8 @@
+<img src="Moonforge/Assets.xcassets/AppIcon.appiconset/Moonforge.png" width="88" alt="Moonforge" />
+
 # Moonforge
+
+[![CI](https://github.com/YauheniKozich/Moonforge/actions/workflows/ci.yml/badge.svg)](https://github.com/YauheniKozich/Moonforge/actions/workflows/ci.yml) · **Русский** · [English](README.en.md)
 
 Интерактивная 3D-сцена для iOS на **Metal, MetalFX, SwiftUI и Swift 6**. По умолчанию открывается модель Sorceress из USDZ. Камера вращается вокруг модели, а расстояние до неё плавно меняется жестом масштабирования.
 
@@ -17,7 +21,7 @@
 
 *Записи работы приложения на физическом **iPhone 12** (EDR HDR, дождь, лужи на постаменте, капли с плаща и управление углом Луны).*
 
-[Быстрый старт](#быстрый-старт) · [Оптимизация под iPhone 12](#оптимизация-под-iphone-12) · [Архитектура](#архитектура) · [Debug-панель](#debug-панель) · [Сборка и запуск](#сборка-и-запуск)
+[Быстрый старт](#быстрый-старт) · [Рендеринг сцены](#рендеринг-сцены) · [Архитектура](#архитектура) · [Debug-панель](#debug-панель) · [Сборка и запуск](#сборка-и-запуск)
 
 ## Быстрый старт
 
@@ -34,9 +38,7 @@
 
 Интерфейс использует SwiftUI и Observation. Английские и русские строки интерфейса и сообщений об ошибках хранятся в [Localizable.xcstrings](Moonforge/App/Resources/Localizable.xcstrings). В отладочной панели используются технические названия на английском языке.
 
-## Оптимизация под iPhone 12
-
-Движок оптимизирован для мобильных GPU Apple Silicon (TBDR, базовый профиль — **iPhone 12 / A14 Bionic**):
+## Рендеринг сцены
 
 ### Рендеринг и пост-обработка
 - **Масштабирование рендера + MetalFX Spatial Upscaling**: основной HDR-проход (с MSAA 4× при поддержке устройства) рендерится с коэффициентом `renderScale = 0.75` ([MetalConfiguration](Moonforge/MetalEngine/Core/MetalConfiguration.swift)), после чего при поддержке устройства (`MTLFXSpatialScalerDescriptor.supportsDevice`) восстанавливается до полного разрешения drawable через `MTLFXSpatialScaler` в [BloomPostProcessor](Moonforge/MetalEngine/Rendering/BloomPostProcessor.swift). Самому `MTKView` не выделяются MSAA и depth-буферы (`sampleCount = 1`, `depthStencilPixelFormat = .invalid`), так как композит выводится напрямую в drawable.
@@ -51,105 +53,11 @@
 - **Прямое чтение USDZ через memory-mapping**: [USDZArchiveReader](Moonforge/MetalEngine/Resources/Meshes/USDZArchiveReader.swift) читает несжатые записи USDZ через `Data(contentsOf:options:.mappedIfSafe)` и передаёт текстуры в `MTKTextureLoader` напрямую вместо `MDLAsset.loadTextures()`, избегая лишних копирований и ошибок декодера CoreVideo (`err -6680`).
 - **Бюджеты GPU-памяти и реакция на нехватку памяти**: [LRUCache](Moonforge/MetalEngine/Utilities/Data/LRUCache.swift) поддерживает лимит по суммарному объёму в байтах (`maxTotalCost`), а [MetalResourceMemory](Moonforge/MetalEngine/Utilities/Data/MetalResourceMemory.swift) вычисляет размер буферов и текстур. Кэш текстур ограничен `64 MiB`, кэш геометрии — `16` записями и `128 MiB`; оба кэша очищаются при `didReceiveMemoryWarningNotification`.
 
-### Профилирование на iPhone 12 (Xcode Metal Debugger)
-Замеры счётчиков GPU для основного прохода `Command 58 - RenderEncoder - MTLCommandBuffer 1` на **iPhone 12**:
-
-| Метрика | Базовый (ракурс 1) | Базовый (ракурс 2) | После FP16-оптимизации шейдеров (ракурс 2) |
-| --- | --- | --- | --- |
-| Potential Hotspots / Bottlenecks | `No potential bottlenecks detected` | `Primitive culling is high - 53.05%` | `Primitive culling is high - 53.82%` |
-| GPU Time (Draw / Encoder) | `2.52 ms` / `8.09 ms` | `3.11 ms` / `8.53 ms` | `2.79 ms` / `7.46 ms` |
-| Bytes Read / Written | `64.23` / `10.29 MiB` | `68.36` / `10.54 MiB` | `70.68` / `10.60 MiB` |
-| ALU Limiter | `84.44%` | `85.41%` | `83.30%` |
-| F32 / F16 Utilization | `60.31%` / `16.46%` | `61.18%` / `16.76%` | `51.89%` / `21.86%` |
-
 ## Требования
 
 - Минимальная версия системы в проекте — iOS 18.0.
-- Для сборки нужен Xcode с компилятором Swift, который поддерживает `@concurrent`, и инструментами компиляции Metal. Языковой режим обоих таргетов — Swift 6 (`SWIFT_VERSION = 6.0`).
+- Для сборки нужен Xcode 26+ с компилятором Swift 6.2+ для `@concurrent` и инструментами компиляции Metal. Языковой режим обоих таргетов — Swift 6 (`SWIFT_VERSION = 6.0`).
 - Для рендеринга и тестов Metal требуется доступный `MTLDevice`. SwiftLint запускается отдельно и для сборки приложения не требуется.
-
-## Структура проекта
-
-```text
-Moonforge/
-├── App/
-│   ├── Coordinator/
-│   ├── DI/
-│   ├── Resources/
-│   │   ├── Models/
-│   │   ├── Localizable.xcstrings
-│   │   └── *.png
-│   └── MoonforgeApp.swift
-│
-├── Domain/
-│   ├── Errors/
-│   ├── Logging/
-│   ├── Protocols/
-│   └── Scene/
-│       ├── Protocols/
-│       └── UseCases/
-│
-├── Features/
-│   ├── About/
-│   ├── Scene/
-│   │   ├── Services/
-│   │   ├── ViewModels/
-│   │   └── Views/
-│   └── Settings/
-│       ├── Models/
-│       ├── Services/
-│       ├── ViewModels/
-│       └── Views/
-│
-├── Integrations/
-│   └── MetalEngine/
-│       ├── Adapters/
-│       ├── Composition/
-│       ├── Logging/
-│       └── UI/
-│
-├── MetalEngine/
-│   ├── Core/
-│   ├── ExtensionPoints/
-│   ├── Pipeline/
-│   ├── Public/
-│   │   └── Debug/
-│   ├── Rendering/
-│   │   ├── Components/
-│   │   ├── BaseRenderer.swift
-│   │   ├── BaseRenderer+Extensions.swift
-│   │   ├── BloomPostProcessor.swift
-│   │   ├── FrameRenderer.swift
-│   │   ├── GothicEnvironment.swift
-│   │   ├── GothicEnvironment+Setup.swift
-│   │   ├── CameraZoomSmoother.swift
-│   │   ├── StoneMeshBuilder.swift
-│   │   └── …
-│   ├── Resources/
-│   │   ├── Meshes/
-│   │   │   ├── ModelIOGeometry.swift
-│   │   │   ├── ModelIOGeometryMaterials.swift
-│   │   │   ├── ModelIOGeometryCache.swift
-│   │   │   └── USDZArchiveReader.swift
-│   │   └── Textures/
-│   ├── Shaders/
-│   │   ├── Common/
-│   │   ├── Environment/
-│   │   ├── Geometry/
-│   │   └── PostProcess/
-│   └── Utilities/
-│       ├── Data/
-│       │   ├── LRUCache.swift
-│       │   └── MetalResourceMemory.swift
-│       └── Math/
-│
-├── Info.plist
-├── Assets.xcassets
-├── Moonforge-Bridging-Header.h
-└── Preview Content/
-```
-
-Дерево показывает исходники приложения. В корне репозитория также находятся проект `Moonforge.xcodeproj`, [тесты](MoonforgeTests/), [руководство по потокобезопасности](MetalEngine/THREAD_SAFETY.md) и [инструкция по SwiftLint](SWIFTLINT.md). Xcode синхронизирует каталоги приложения и тестов с соответствующими таргетами через `PBXFileSystemSynchronizedRootGroup`.
 
 ## Архитектура
 
@@ -268,7 +176,7 @@ Moonforge/
 
 ### Загрузка и переключение моделей
 
-Начальная загрузка и выбор модели в интерфейсе используют `switchGeometryAsync(named:)`. Подготовка модели и окружения выполняется вне `MainActor` через `@concurrent`. `PipelineManager.createPipelineAsync` асинхронно компилирует состояние конвейера. Перед заменой геометрии рендерер проверяет отмену, идентификатор запроса и поколение текущей сессии.
+Начальная загрузка и выбор модели в интерфейсе используют `switchGeometryAsync(named:)`. Подготовка модели и окружения выполняется вне `MainActor` через `@concurrent`. `PipelineManager.createPipelineAsync` асинхронно компилирует состояние конвейера. Перед заменой геометрии рендерер проверяет отмену, идентификатор запроса и поколение текущей сессии. При успешной замене модели общий метод `applyGeometry` устанавливает имя и сбрасывает камеру с учётом дистанции модели и смещения постамента. При ошибке или отмене текущий ракурс сохраняется.
 
 ### Восстановление после ошибки
 
@@ -316,15 +224,17 @@ Moonforge/
 
 ## Проверенная среда и результаты
 
-Последняя локальная проверка — **22 декабря 2026 года**. Использовались Xcode 27.3, симулятор `iPhone 17` с `iOS 27.3` и физическое устройство **iPhone 12** (профилирование в Xcode Metal Debugger):
+Локальная проверка на Xcode 27.3, Apple Swift 6.4.4 в режиме Swift 6, iOS Simulator SDK 27.3.
 
 | Проверка | Результат |
 | --- | --- |
-| Swift Testing, Debug (`iPhone 17, OS 27.3`) | 171 из 171 тестов в 17 наборах пройдены, без пропусков |
-| Swift Testing, Debug с Thread Sanitizer | 171 из 171 тестов в 17 наборах пройдены, без гонок данных |
-| SwiftLint, строгий режим без кэша | 94 Swift-файла, 0 нарушений |
+| Debug и Release для iOS Simulator | Обе сборки успешны |
+| Swift Testing на iPhone 18 Pro с iOS 27.0 | 173 теста в 18 наборах, 0 ошибок и пропусков |
+| Тот же прогон с Thread Sanitizer | 173 теста прошли, пропусков и сообщений о гонках нет |
+| Запуск Release на том же симуляторе | Видны Sorceress, постамент и окружение |
+| SwiftLint 0.65.1 в строгом режиме без кэша | 96 файлов, 0 нарушений |
 
-Финальный замер GPU-счётчиков на **iPhone 12** после правок Этапов 3–4 (порядок `drawSky`, `FrustumCuller`, lifecycle `MTLCommandBuffer`) остаётся выполнить на устройстве.
+При первой попытке на iPhone Duo с iOS 27.3 симулятор не запустил тестовое приложение. Результаты тестов в таблице относятся к iOS 27.0. Замеры GPU на физическом устройстве в эту проверку не входили.
 
 ## Тестирование
 
@@ -332,6 +242,7 @@ Moonforge/
 
 | Набор | Что проверяет |
 | --- | --- |
+| [GeometrySwitchTests](MoonforgeTests/MetalEngine/Rendering/GeometrySwitchTests.swift) | Кадрирование при трёх способах смены модели, сброс камеры, ошибка и отмена |
 | [SceneViewModelTests](MoonforgeTests/Features/Scene/SceneViewModelTests.swift) | Повторная загрузка, приоритет ошибок, смена геометрии, пауза и восстановление снимка после нулевого размера |
 | [SettingsViewModelTests](MoonforgeTests/Features/Settings/SettingsViewModelTests.swift) | Миграция темы, проверка настроек и исключение лишних сохранений |
 | [ResourceInvalidationTests](MoonforgeTests/MetalEngine/Resources/ResourceInvalidationTests.swift) | Совместная загрузка модели, отмена отдельного запроса и очистка кэшей во время работы |
@@ -345,46 +256,25 @@ Moonforge/
 
 ## Сборка и запуск
 
-Выполняйте команды из корня репозитория. Сначала найдите доступный симулятор.
+Из корня проекта в Bash с Python 3 и [SwiftLint](SWIFTLINT.md). [Скрипт выбора симулятора](.github/scripts/simulator.py) предпочитает запущенный iPhone с iOS 18+, затем новейшую доступную версию iOS. [GitHub Actions](.github/workflows/ci.yml) проверяет SDK и компилятор, запускает SwiftLint, тесты Debug и сборку Release. Thread Sanitizer запускается отдельно локально.
 
 ```bash
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations
-```
+set -eo pipefail
+destination=$(xcrun simctl list devices available -j | python3 .github/scripts/simulator.py)
+xcrun simctl bootstatus "${destination##*=}" -b
+args=(-project Moonforge.xcodeproj -scheme Moonforge -destination "$destination")
 
-В примере используется симулятор из последней проверки. Подставьте имя устройства и версию iOS из вашего списка в `destination`.
-
-```bash
-destination='platform=iOS Simulator,name=iPhone 18 Pro,OS=27.3'
-
-# Сборка приложения
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
-  -configuration Debug -destination "$destination" build
-
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
-  -configuration Release -destination "$destination" build
-
-# Полный прогон тестов
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
-  -configuration Debug -destination "$destination" -parallel-testing-enabled NO test
-
-# Тесты с Thread Sanitizer
-xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
-  -configuration Debug -destination "$destination" -parallel-testing-enabled NO \
-  -enableThreadSanitizer YES test
-
-# Отдельная проверка стиля
 swiftlint lint --strict --no-cache
+xcodebuild "${args[@]}" -configuration Debug build
+xcodebuild "${args[@]}" -configuration Release build
+xcodebuild "${args[@]}" -configuration Debug -parallel-testing-enabled NO test
+xcodebuild "${args[@]}" -configuration Debug -parallel-testing-enabled NO -enableThreadSanitizer YES test
 ```
 
-В таргете приложения нет фазы запуска SwiftLint. Установка и правила описаны в [SWIFTLINT.md](SWIFTLINT.md).
+## Лицензии и ресурсы
 
-Имя продукта, модуля Swift и приложения — `Moonforge`. Идентификаторы бандлов сохранены для совместимости с прежними настройками сборки. Приложение использует `qwerty.MyMetal`, тесты — `qwerty.MyMetalTests`.
+Исходный код распространяется по [лицензии MIT](LICENSE). У моделей и текстур отдельные условия.
 
-## Лицензии
-
-Исходный код проекта распространяется под лицензией MIT — см. [LICENSE](LICENSE).
-
-Лицензия MIT **не распространяется** на 3D-модели и текстуры в репозитории:
-- `Moonforge/App/Resources/Models/Sorceress.usdz` — сторонняя 3D-модель (используется исключительно в демонстрационных целях; для коммерческого или публичного распространения требуется проверка/соблюдение условий правообладателя);
-- `Moonforge/App/Resources/Models/icosphere.obj` — базовая тестовая геометрия;
-- `Moonforge/App/Resources/GothicPanorama.png`, `Moonforge/App/Resources/GothicStone.png`, `Moonforge/Assets.xcassets/texture.imageset` — сгенерированные/демонстрационные текстуры окружения.
+- [Sorceress](https://sketchfab.com/3d-models/sorceress-b4fcc5cda7124489beada46851676d15) · [rudolfs](https://sketchfab.com/rudolfs) · [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Автор, ссылка и лицензия записаны в `customLayerData` файла [Sorceress.usdz](Moonforge/App/Resources/Models/Sorceress.usdz). Модель показана в приложении и демонстрационных роликах с освещением и эффектами Moonforge. В этой доработке файл не менялся.
+- Для `icosphere.obj`, `GothicPanorama.png`, `GothicPanoramaMoonless.png`, `GothicStone.png` и `texture.imageset/texture.png` в репозитории не подтверждены авторство и условия распространения. Перед повторным использованием уточните права на эти ресурсы.
+- Иконка создана для Moonforge с помощью генератора изображений OpenAI.
