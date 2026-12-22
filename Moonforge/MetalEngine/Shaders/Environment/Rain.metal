@@ -185,6 +185,116 @@ vertex RainOutput vertex_rain(
     return out;
 }
 
+inline bool findCloakDripSpawn(
+    uint id,
+    constant RainParameters& rain,
+    constant float4x4& rainMatrix,
+    depth2d<float> rainDepth,
+    thread float3& spawnPos
+) {
+    float3 meanRainDir = normalize(float3(rain.windAndSpeed.x, -rain.windAndSpeed.z, rain.windAndSpeed.y));
+    float pedestalTop = rain.pedestalHeights.w;
+    for (uint attempt = 0; attempt < 10; ++attempt) {
+        uint salt = id * 13u + attempt * 37u;
+        float angle = rainSeed(salt, 401) * 2.0 * M_PI_F;
+        float radius = mix(0.18, 0.78, sqrt(rainSeed(salt, 409)));
+        float2 xz = float2(cos(angle) * radius, sin(angle) * radius);
+        float3 topWorld = float3(xz.x, 3.4, xz.y);
+        float span = (3.4 - pedestalTop) / max(-meanRainDir.y, 0.1);
+        float3 bottomWorld = topWorld + meanRainDir * span;
+
+        float4 topClip = rainMatrix * float4(topWorld, 1.0);
+        float4 bottomClip = rainMatrix * float4(bottomWorld, 1.0);
+        float2 rainUV = topClip.xy * float2(0.5, -0.5) + 0.5;
+        if (all(rainUV >= 0.0) && all(rainUV <= 1.0)) {
+            float hitZ = rainDepthMin2x2(rainDepth, rainUV);
+            if (hitZ < 0.999) {
+                float hitT = saturate((hitZ - topClip.z) / max(bottomClip.z - topClip.z, 1e-5));
+                float3 candidate = mix(topWorld, bottomWorld, hitT);
+                if (candidate.y > pedestalTop + 0.04 && candidate.y < pedestalTop + 0.85) {
+                    spawnPos = candidate;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+vertex RainOutput vertex_cloak_drip(
+    uint vertexID [[vertex_id]],
+    uint id [[instance_id]],
+    constant Uniforms& camera [[buffer(2)]],
+    constant float& time [[buffer(5)]],
+    constant float4x4& rainMatrix [[buffer(8)]],
+    constant RainParameters& rain [[buffer(11)]],
+    depth2d<float> rainDepth [[texture(8)]]
+) {
+    const float2 corners[6] = {
+        float2(-1.0, 0.0), float2(1.0, 0.0), float2(1.0, 1.0),
+        float2(-1.0, 0.0), float2(1.0, 1.0), float2(-1.0, 1.0)
+    };
+
+    float3 spawnPos = float3(0.0);
+    bool found = findCloakDripSpawn(id, rain, rainMatrix, rainDepth, spawnPos);
+
+    RainOutput out;
+    if (!found) {
+        out.position = float4(0.0, 0.0, -2.0, 1.0);
+        out.uv = float2(0.0);
+        out.worldPosition = float3(0.0);
+        out.alpha = 0.0;
+        out.specular = 0.0;
+        return out;
+    }
+
+    float groundY = rainSurfaceHeight(spawnPos.xz, rain);
+    float fallHeight = max(spawnPos.y - groundY, 0.05);
+    float wrap = max(rain.windAndSpeed.w, 1.0);
+    float duration = mix(0.55, 0.95, rainSeed(id, 419));
+    float cycles = max(1.0, round(wrap / duration));
+    float life = fract(time * (cycles / wrap) + rainSeed(id, 421));
+
+    // Brief swell on the cloak hem before detaching with gravity acceleration.
+    float detachPoint = 0.16;
+    float fallT = saturate((life - detachPoint) / (1.0 - detachPoint));
+    float fallCurve = fallT * fallT;
+    float3 headPos = float3(spawnPos.x, spawnPos.y - fallHeight * fallCurve, spawnPos.z);
+
+    float3 fallDir = float3(0.0, -1.0, 0.0);
+    float dropletSize = mix(0.014, 0.048, fallT);
+    float3 tailPos = headPos - fallDir * dropletSize;
+
+    float3x3 viewRotation(camera.viewMatrix[0].xyz, camera.viewMatrix[1].xyz, camera.viewMatrix[2].xyz);
+    float3 camPos = -(transpose(viewRotation) * camera.viewMatrix[3].xyz);
+    float3 camRight = float3(camera.viewMatrix[0].x, camera.viewMatrix[1].x, camera.viewMatrix[2].x);
+
+    float3 midPos = 0.5 * (headPos + tailPos);
+    float3 toCam = camPos - midPos;
+    float distToCam = max(length(toCam), 0.001);
+    float3 viewDir = toCam / distToCam;
+    float3 rawSide = cross(viewDir, fallDir);
+    float sideLenSq = dot(rawSide, rawSide);
+    float3 side = sideLenSq > 1e-4 ? rawSide * rsqrt(sideLenSq) : normalize(camRight);
+
+    float baseHalfWidth = mix(0.0026, 0.0042, rainSeed(id, 431));
+    float minHalfWidth = distToCam * rain.widthAndAlpha.z;
+    float halfWidth = max(baseHalfWidth, minHalfWidth);
+    float aaCompensation = baseHalfWidth / halfWidth;
+
+    float entryFade = smoothstep(0.0, 0.08, life);
+    float impactFade = 1.0 - smoothstep(0.92, 1.0, life);
+    float2 corner = corners[vertexID];
+    float3 worldPos = mix(tailPos, headPos, corner.y) + side * (corner.x * halfWidth);
+
+    out.position = camera.projectionMatrix * camera.viewMatrix * float4(worldPos, 1.0);
+    out.uv = corner;
+    out.worldPosition = worldPos;
+    out.alpha = aaCompensation * entryFade * impactFade * 1.15;
+    out.specular = mix(0.95, 1.65, rainSeed(id, 433));
+    return out;
+}
+
 fragment float4 fragment_rain(
     RainOutput in [[stage_in]],
     constant float4x4& moonMatrix [[buffer(4)]],
@@ -234,43 +344,63 @@ vertex RainSplashOutput vertex_rain_splash(
         float2(-1.0, 0.0), float2(1.0, 1.0), float2(-1.0, 1.0)
     };
 
-    // Place configured focus splashes tightly around the central model & pedestal so drops bounce off the mesh.
-    bool centerFocus = id < uint(max(rain.splashParams.w, 0.0));
-    float radialSeed = rainSeed(id, 307);
-    float angle = rainSeed(id, 311) * 2.0 * M_PI_F;
-    float radius = centerFocus
-        ? mix(0.02, 1.20, sqrt(radialSeed))
-        : mix(0.85, 3.85, pow(radialSeed, 0.85));
-    float2 xz = centerFocus
-        ? float2(cos(angle) * radius, sin(angle) * radius)
-        : float2(cos(angle) * radius, sin(angle) * radius - 0.65);
-
-    // Keep background floor splashes outside the solid masonry bases of the 4 pillars.
-    if (!centerFocus && abs(xz.y + 2.4) < 0.32 && (abs(abs(xz.x) - 0.8) < 0.24 || abs(abs(xz.x) - 2.2) < 0.24)) {
-        xz.y += 0.65;
-    }
-
-    float3 meanRainDir = normalize(float3(rain.windAndSpeed.x, -rain.windAndSpeed.z, rain.windAndSpeed.y));
-    float3 topWorld = float3(xz.x, 3.5, xz.y);
-    float fallbackY = rainSurfaceHeight(xz, rain);
-    float3 bottomWorld = topWorld + meanRainDir * ((3.5 - fallbackY) / max(-meanRainDir.y, 0.1));
-
-    float4 topClip = rainMatrix * float4(topWorld, 1.0);
-    float4 bottomClip = rainMatrix * float4(bottomWorld, 1.0);
-    float2 rainUV = topClip.xy * float2(0.5, -0.5) + 0.5;
-
-    float3 hitWorld = float3(bottomWorld.x, rainSurfaceHeight(bottomWorld.xz, rain), bottomWorld.z);
-    if (all(rainUV >= 0.0) && all(rainUV <= 1.0)) {
-        float hitZ = rainDepthMin2x2(rainDepth, rainUV);
-        if (hitZ < 0.999) {
-            float hitT = saturate((hitZ - topClip.z) / max(bottomClip.z - topClip.z, 1e-5));
-            hitWorld = mix(topWorld, bottomWorld, hitT);
-        }
-    }
-
+    // Synchronize the first 48 splashes with the cloak drip impacts on the pedestal.
     float wrap = max(rain.windAndSpeed.w, 1.0);
-    float cycles = floor(mix(2200.0, 4400.0, rainSeed(id, 313)));
-    float progress = fract(time * (cycles / wrap) + rainSeed(id, 317));
+    float3 hitWorld;
+    float progress;
+    if (id < 48u) {
+        float3 spawnPos = float3(0.0);
+        if (!findCloakDripSpawn(id, rain, rainMatrix, rainDepth, spawnPos)) {
+            RainSplashOutput emptyOut;
+            emptyOut.position = float4(0.0, 0.0, -2.0, 1.0);
+            emptyOut.uv = float2(0.0);
+            emptyOut.worldPosition = float3(0.0);
+            emptyOut.progress = 1.0;
+            emptyOut.seed = 0.0;
+            return emptyOut;
+        }
+        hitWorld = float3(spawnPos.x, rainSurfaceHeight(spawnPos.xz, rain), spawnPos.z);
+        float duration = mix(0.55, 0.95, rainSeed(id, 419));
+        float cycles = max(1.0, round(wrap / duration));
+        progress = fract(time * (cycles / wrap) + rainSeed(id, 421));
+    } else {
+        // Place configured focus splashes tightly around the central model & pedestal so drops bounce off the mesh.
+        bool centerFocus = id < uint(max(rain.splashParams.w, 0.0));
+        float radialSeed = rainSeed(id, 307);
+        float angle = rainSeed(id, 311) * 2.0 * M_PI_F;
+        float radius = centerFocus
+            ? mix(0.02, 1.20, sqrt(radialSeed))
+            : mix(0.85, 3.85, pow(radialSeed, 0.85));
+        float2 xz = centerFocus
+            ? float2(cos(angle) * radius, sin(angle) * radius)
+            : float2(cos(angle) * radius, sin(angle) * radius - 0.65);
+
+        // Keep background floor splashes outside the solid masonry bases of the 4 pillars.
+        if (!centerFocus && abs(xz.y + 2.4) < 0.32 && (abs(abs(xz.x) - 0.8) < 0.24 || abs(abs(xz.x) - 2.2) < 0.24)) {
+            xz.y += 0.65;
+        }
+
+        float3 meanRainDir = normalize(float3(rain.windAndSpeed.x, -rain.windAndSpeed.z, rain.windAndSpeed.y));
+        float3 topWorld = float3(xz.x, 3.5, xz.y);
+        float fallbackY = rainSurfaceHeight(xz, rain);
+        float3 bottomWorld = topWorld + meanRainDir * ((3.5 - fallbackY) / max(-meanRainDir.y, 0.1));
+
+        float4 topClip = rainMatrix * float4(topWorld, 1.0);
+        float4 bottomClip = rainMatrix * float4(bottomWorld, 1.0);
+        float2 rainUV = topClip.xy * float2(0.5, -0.5) + 0.5;
+
+        hitWorld = float3(bottomWorld.x, rainSurfaceHeight(bottomWorld.xz, rain), bottomWorld.z);
+        if (all(rainUV >= 0.0) && all(rainUV <= 1.0)) {
+            float hitZ = rainDepthMin2x2(rainDepth, rainUV);
+            if (hitZ < 0.999) {
+                float hitT = saturate((hitZ - topClip.z) / max(bottomClip.z - topClip.z, 1e-5));
+                hitWorld = mix(topWorld, bottomWorld, hitT);
+            }
+        }
+
+        float cycles = floor(mix(2200.0, 4400.0, rainSeed(id, 313)));
+        progress = fract(time * (cycles / wrap) + rainSeed(id, 317));
+    }
 
     float3x3 viewRotation(camera.viewMatrix[0].xyz, camera.viewMatrix[1].xyz, camera.viewMatrix[2].xyz);
     float3 camPos = -(transpose(viewRotation) * camera.viewMatrix[3].xyz);

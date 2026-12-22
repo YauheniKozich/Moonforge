@@ -2,6 +2,19 @@
 import simd
 
 extension GothicEnvironment {
+    static func makeDefaultMoonState() -> MoonState {
+        let defaultAzimuth = MetalConfiguration.Moon.azimuth
+        let defaultElevation = MetalConfiguration.Moon.elevation
+        return MoonState(
+            azimuth: defaultAzimuth,
+            elevation: defaultElevation,
+            lightMatrix: makeLightMatrix(azimuth: defaultAzimuth, elevation: defaultElevation),
+            parameters: MetalConfiguration.Moon.shaderParameters(
+                azimuth: defaultAzimuth, elevation: defaultElevation
+            )
+        )
+    }
+
     struct StoneGeometryBuffers {
         let buffer: MTLBuffer
         let wallVertexCount: Int

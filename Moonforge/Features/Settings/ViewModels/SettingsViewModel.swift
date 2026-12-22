@@ -44,6 +44,28 @@ final class SettingsViewModel {
         }
     }
 
+    private var storedMoonAzimuth: Double
+    var moonAzimuth: Double {
+        get { storedMoonAzimuth }
+        set {
+            let value = Self.validatedMoonAzimuth(newValue)
+            guard value != storedMoonAzimuth else { return }
+            storedMoonAzimuth = value
+            if !isApplyingStoredSettings { saveSettings() }
+        }
+    }
+
+    private var storedMoonElevation: Double
+    var moonElevation: Double {
+        get { storedMoonElevation }
+        set {
+            let value = Self.validatedMoonElevation(newValue)
+            guard value != storedMoonElevation else { return }
+            storedMoonElevation = value
+            if !isApplyingStoredSettings { saveSettings() }
+        }
+    }
+
     // MARK: - Configuration
 
     static let supportedFrameRates = [30, 60, 120]
@@ -63,6 +85,8 @@ final class SettingsViewModel {
         self.appearance = settings.appearance
         self.storedFrameRate = Self.validatedFrameRate(settings.targetFrameRate)
         self.storedSensitivity = Self.validatedSensitivity(settings.rotationSensitivity)
+        self.storedMoonAzimuth = Self.validatedMoonAzimuth(settings.moonAzimuth)
+        self.storedMoonElevation = Self.validatedMoonElevation(settings.moonElevation)
     }
 
     // MARK: - Settings Management
@@ -73,6 +97,8 @@ final class SettingsViewModel {
         appearance = settings.appearance
         targetFrameRate = settings.targetFrameRate
         rotationSensitivity = settings.rotationSensitivity
+        moonAzimuth = settings.moonAzimuth
+        moonElevation = settings.moonElevation
         isApplyingStoredSettings = false
     }
 
@@ -80,9 +106,19 @@ final class SettingsViewModel {
         let settings = Settings(
             appearance: appearance,
             targetFrameRate: targetFrameRate,
-            rotationSensitivity: rotationSensitivity
+            rotationSensitivity: rotationSensitivity,
+            moonAzimuth: moonAzimuth,
+            moonElevation: moonElevation
         )
         settingsService.save(settings)
+    }
+
+    func resetMoonLighting() {
+        isApplyingStoredSettings = true
+        moonAzimuth = Settings.default.moonAzimuth
+        moonElevation = Settings.default.moonElevation
+        isApplyingStoredSettings = false
+        saveSettings()
     }
 
     // MARK: - Navigation
@@ -106,5 +142,19 @@ final class SettingsViewModel {
             return Settings.default.rotationSensitivity
         }
         return sensitivity.clamped(to: Settings.rotationSensitivityRange)
+    }
+
+    private static func validatedMoonAzimuth(_ azimuth: Double) -> Double {
+        guard azimuth.isFinite else {
+            return Settings.default.moonAzimuth
+        }
+        return azimuth.clamped(to: Settings.moonAzimuthRange)
+    }
+
+    private static func validatedMoonElevation(_ elevation: Double) -> Double {
+        guard elevation.isFinite else {
+            return Settings.default.moonElevation
+        }
+        return elevation.clamped(to: Settings.moonElevationRange)
     }
 }

@@ -101,6 +101,9 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     // MARK: - Drawable Size (shared between MainActor and MTKView callbacks)
 
     let drawableSizeLock = OSAllocatedUnfairLock<CGSize>(initialState: .zero)
+    let moonAnglesLock = OSAllocatedUnfairLock<(azimuth: Float, elevation: Float)>(
+        initialState: (MetalConfiguration.Moon.azimuth, MetalConfiguration.Moon.elevation)
+    )
 
     nonisolated let frameRenderer = FrameRenderer()
 
@@ -426,38 +429,17 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     // MARK: - Draw
 
-    nonisolated func attachEnvironment(_ environment: (any SceneEnvironmentRendering)?) {
-        frameRenderer.environmentLock.withLock { $0 = environment }
-    }
-
-    func draw(in view: MTKView) {
-        submitFrame(size: view.drawableSize, clearColor: view.clearColor) {
-            let signpostID = OSSignpostID(log: drawableSignpostLog)
-            os_signpost(.begin, log: drawableSignpostLog, name: "currentDrawable", signpostID: signpostID)
-            let drawable = view.currentDrawable
-            os_signpost(.end, log: drawableSignpostLog, name: "currentDrawable", signpostID: signpostID)
-            guard let drawable else { return nil }
-            return (drawable, drawable.texture)
-        }
-    }
-
-    nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
-        guard let color = renderPassDescriptor.colorAttachments[0],
-              let target = color.resolveTexture ?? color.texture else { return }
-        submitFrame(size: CGSize(width: target.width, height: target.height), clearColor: color.clearColor) {
-            (drawable, target)
-        }
-    }
-
-    private nonisolated func submitFrame(
+    nonisolated func submitFrame(
         size: CGSize,
         clearColor: MTLClearColor,
+        edrHeadroom: Float = 1.0,
         acquireTarget: () -> FrameRenderer.PresentationTarget?
     ) {
         guard frameRenderer.submit(
             size: size, clearColor: clearColor,
             commandQueue: commandQueue,
             transparentDepthStencil: transparentDepthStencil,
+            edrHeadroom: edrHeadroom,
             acquireTarget: acquireTarget
         ) else { return }
         // Count submitted frames, independently of input-driven snapshot updates.

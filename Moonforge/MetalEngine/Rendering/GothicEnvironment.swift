@@ -37,8 +37,15 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     private let shadowModelVertexFunction: MTLFunction
     private let shadowModelFragmentFunction: MTLFunction
     private let shadowPipelinesLock = OSAllocatedUnfairLock(initialState: [ShadowPipelineKey: MTLRenderPipelineState]())
+    struct MoonState: Sendable {
+        var azimuth: Float
+        var elevation: Float
+        var lightMatrix: simd_float4x4
+        var parameters: MoonParameters
+    }
+
     private let shadowCache = OSAllocatedUnfairLock<RenderSnapshot.ShadowKey?>(initialState: nil)
-    private let lightMatrix: simd_float4x4
+    private let moonStateLock: OSAllocatedUnfairLock<MoonState>
     private let rainSystem: RainSystem
 
     init(
@@ -92,7 +99,7 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         shadowModelFragmentFunction = shadowModelFragment
         shadowTexture = try Self.makeShadowMap(device: device)
         shadowSampler = try Self.makeShadowSampler(device: device)
-        lightMatrix = Self.makeLightMatrix()
+        moonStateLock = OSAllocatedUnfairLock(initialState: Self.makeDefaultMoonState())
 
         rainSystem = try RainSystem(
             device: device, library: library, depthStencilFormat: depthStencilPixelFormat, sampleCount: sampleCount
@@ -163,8 +170,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         return samplingState
     }
 
-    private static func makeLightMatrix() -> simd_float4x4 {
-        let back = MetalConfiguration.Moon.direction
+    static func makeLightMatrix(azimuth: Float, elevation: Float) -> simd_float4x4 {
+        let back = MetalConfiguration.Moon.direction(azimuth: azimuth, elevation: elevation)
         let eye = back * MetalConfiguration.Moon.shadowCameraDistance
         let referenceUp = abs(back.y) > 0.99 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
         let right = simd_normalize(simd_cross(referenceUp, back))
@@ -184,14 +191,29 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         return projection * lightView
     }
 
+    func updateMoon(azimuth: Float, elevation: Float) {
+        let changed = moonStateLock.withLock { state in
+            guard state.azimuth != azimuth || state.elevation != elevation else { return false }
+            state.azimuth = azimuth
+            state.elevation = elevation
+            state.lightMatrix = Self.makeLightMatrix(azimuth: azimuth, elevation: elevation)
+            state.parameters = MetalConfiguration.Moon.shaderParameters(azimuth: azimuth, elevation: elevation)
+            return true
+        }
+        if changed {
+            shadowCache.withLock { $0 = nil }
+        }
+    }
+
     func encodeSharedParameters(to encoder: MTLRenderCommandEncoder, viewMatrix: simd_float4x4, time: Float) {
-        var lightingMatrix = lightMatrix
+        let moonState = moonStateLock.withLock { $0 }
+        var lightingMatrix = moonState.lightMatrix
         encoder.setFragmentBytes(&lightingMatrix, length: MemoryLayout<simd_float4x4>.stride, index: 4)
         var sceneTime = time
         encoder.setFragmentBytes(&sceneTime, length: MemoryLayout<Float>.stride, index: 5)
         var fog = MetalConfiguration.Fog.shaderParameters(cameraPosition: simd_inverse(viewMatrix).columns.3)
         encoder.setFragmentBytes(&fog, length: MemoryLayout<FogParameters>.stride, index: 6)
-        var moon = MetalConfiguration.Moon.shaderParameters
+        var moon = moonState.parameters
         encoder.setFragmentBytes(&moon, length: MemoryLayout<MoonParameters>.stride, index: 7)
         var lighting = MetalConfiguration.Lighting.shaderParameters(time: time)
         encoder.setFragmentBytes(&lighting, length: MemoryLayout<SceneLightingParameters>.stride, index: 9)
@@ -240,11 +262,12 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         // geometry and material inputs affect depth, never the animation clock.
         let key = snapshot.shadowKey
         guard shadowCache.withLock({ $0 != key }) else { return false }
+        let currentLightMatrix = moonStateLock.withLock { $0.lightMatrix }
         let moonReady = encodeDepthPass(
             using: commandBuffer,
             label: "Moon shadow pass",
             texture: shadowTexture,
-            viewProjection: lightMatrix,
+            viewProjection: currentLightMatrix,
             bias: (MetalConfiguration.Shadows.depthBias, MetalConfiguration.Shadows.slopeScale, MetalConfiguration.Shadows.biasClamp),
             snapshot: snapshot
         )

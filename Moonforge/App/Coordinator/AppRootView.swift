@@ -48,6 +48,12 @@ struct AppRootView: View {
         .onChange(of: settingsViewModel.rotationSensitivity, initial: true) { _, newValue in
             sceneViewModel.updateRotationSensitivity(newValue)
         }
+        .onChange(of: settingsViewModel.moonAzimuth, initial: true) { _, newValue in
+            sceneViewModel.updateMoon(azimuth: newValue, elevation: settingsViewModel.moonElevation)
+        }
+        .onChange(of: settingsViewModel.moonElevation, initial: true) { _, newValue in
+            sceneViewModel.updateMoon(azimuth: settingsViewModel.moonAzimuth, elevation: newValue)
+        }
     }
 }
 

@@ -27,4 +27,7 @@ protocol SceneServiceProtocol {
 
     /// Check if model texture is enabled
     func isModelTextureEnabled() -> Bool
+
+    /// Update scene moonlight direction angles (radians)
+    func updateMoon(azimuth: Float, elevation: Float)
 }

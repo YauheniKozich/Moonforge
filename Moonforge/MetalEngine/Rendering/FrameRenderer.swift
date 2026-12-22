@@ -15,6 +15,7 @@ final class FrameRenderer: Sendable {
         clearColor: MTLClearColor,
         commandQueue: MTLCommandQueue,
         transparentDepthStencil: MTLDepthStencilState?,
+        edrHeadroom: Float = 1.0,
         acquireTarget: () -> PresentationTarget?
     ) -> Bool {
         // Scene shaders require the environment textures and comparison sampler.
@@ -51,7 +52,9 @@ final class FrameRenderer: Sendable {
         // The drawable is needed only for the final full-screen pass.
         guard processor.encodePyramid(frame: frame, commandBuffer: cmdBuffer),
               let target = acquireTarget(),
-              processor.encodeComposite(frame: frame, target: target.texture, commandBuffer: cmdBuffer)
+              processor.encodeComposite(
+                  frame: frame, target: target.texture, commandBuffer: cmdBuffer, edrHeadroom: edrHeadroom
+              )
         else {
             if encodedShadows { cmdBuffer.commit() }
             return false

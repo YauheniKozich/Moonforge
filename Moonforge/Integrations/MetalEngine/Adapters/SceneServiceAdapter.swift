@@ -17,6 +17,7 @@ final class SceneServiceAdapter: SceneServiceProtocol {
 
     private weak var geometrySwitcher: GeometrySwitching?
     private weak var modelTextureSwitcher: ModelTextureSwitching?
+    private weak var lightingController: LightingControlling?
     private let logger: MetalLogger
 
     // MARK: - Initialization
@@ -29,6 +30,7 @@ final class SceneServiceAdapter: SceneServiceProtocol {
         self.logger = logger
         self.geometrySwitcher = renderer as? GeometrySwitching
         self.modelTextureSwitcher = renderer as? ModelTextureSwitching
+        self.lightingController = renderer as? LightingControlling
     }
 
     // MARK: - SceneServiceProtocol
@@ -57,6 +59,10 @@ final class SceneServiceAdapter: SceneServiceProtocol {
 
     func getCurrentGeometry() -> String {
         geometrySwitcher?.currentGeometryName ?? ""
+    }
+
+    func updateMoon(azimuth: Float, elevation: Float) {
+        lightingController?.updateMoon(azimuth: azimuth, elevation: elevation)
     }
 
     func isModelTextureEnabled() -> Bool {

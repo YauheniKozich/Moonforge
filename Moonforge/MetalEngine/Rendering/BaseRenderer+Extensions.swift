@@ -137,6 +137,40 @@ extension BaseRenderer: ModelTextureSwitching {
 
 extension BaseRenderer: CameraControlling {}
 
+// MARK: - Lighting & Draw
+
+extension BaseRenderer: LightingControlling {
+    func updateMoon(azimuth: Float, elevation: Float) {
+        moonAnglesLock.withLock { $0 = (azimuth, elevation) }
+        frameRenderer.environmentLock.withLock { $0?.updateMoon(azimuth: azimuth, elevation: elevation) }
+    }
+
+    nonisolated func attachEnvironment(_ environment: (any SceneEnvironmentRendering)?) {
+        let angles = moonAnglesLock.withLock { $0 }
+        environment?.updateMoon(azimuth: angles.azimuth, elevation: angles.elevation)
+        frameRenderer.environmentLock.withLock { $0 = environment }
+    }
+
+    func draw(in view: MTKView) {
+        let headroom = view.colorPixelFormat == .rgba16Float
+            ? Float(view.window?.screen.currentEDRHeadroom ?? UIScreen.main.currentEDRHeadroom)
+            : 1.0
+        submitFrame(size: view.drawableSize, clearColor: view.clearColor, edrHeadroom: max(1.0, headroom)) {
+            let drawable = view.currentDrawable
+            guard let drawable else { return nil }
+            return (drawable, drawable.texture)
+        }
+    }
+
+    nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
+        guard let color = renderPassDescriptor.colorAttachments[0],
+              let target = color.resolveTexture ?? color.texture else { return }
+        submitFrame(size: CGSize(width: target.width, height: target.height), clearColor: color.clearColor) {
+            (drawable, target)
+        }
+    }
+}
+
 // MARK: - Object Rotating
 
 extension BaseRenderer: ObjectRotating {

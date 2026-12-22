@@ -150,7 +150,14 @@ struct SceneMetalView: UIViewRepresentable {
         view.isMultipleTouchEnabled = true
         let clear = MetalConfiguration.Scene.clearColor
         view.clearColor = MTLClearColorMake(clear.red, clear.green, clear.blue, clear.alpha)
-        view.colorPixelFormat = .bgra8Unorm_srgb
+        let supportsEDR = (view.window?.screen.potentialEDRHeadroom ?? UIScreen.main.potentialEDRHeadroom) > 1.0
+        if supportsEDR, let metalLayer = view.layer as? CAMetalLayer {
+            view.colorPixelFormat = .rgba16Float
+            metalLayer.wantsExtendedDynamicRangeContent = true
+            metalLayer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+        } else {
+            view.colorPixelFormat = .bgra8Unorm_srgb
+        }
         // Bloom composites the resolved HDR scene directly into the drawable.
         view.depthStencilPixelFormat = .invalid
         view.sampleCount = 1

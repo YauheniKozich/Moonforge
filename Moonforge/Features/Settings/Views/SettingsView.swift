@@ -62,6 +62,52 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Lighting") {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Moon Azimuth")
+                        Spacer()
+                        Text("\(moonAzimuthDegrees)°")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { viewModel.moonAzimuth.clamped(to: Settings.moonAzimuthRange) },
+                            set: { viewModel.moonAzimuth = $0 }
+                        ),
+                        in: Settings.moonAzimuthRange,
+                        step: Settings.moonAzimuthStep
+                    )
+                    .accessibilityLabel("Moon Azimuth")
+                    .accessibilityValue("\(moonAzimuthDegrees)°")
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("Moon Elevation")
+                        Spacer()
+                        Text("\(moonElevationDegrees)°")
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { viewModel.moonElevation.clamped(to: Settings.moonElevationRange) },
+                            set: { viewModel.moonElevation = $0 }
+                        ),
+                        in: Settings.moonElevationRange,
+                        step: Settings.moonElevationStep
+                    )
+                    .accessibilityLabel("Moon Elevation")
+                    .accessibilityValue("\(moonElevationDegrees)°")
+                }
+
+                Button("Reset Lighting") {
+                    viewModel.resetMoonLighting()
+                }
+            }
+
             Section("About") {
                 Button("About Moonforge") {
                     viewModel.navigateToAbout()
@@ -76,6 +122,14 @@ struct SettingsView: View {
 
     private var sensitivityMultiplier: Double {
         viewModel.rotationSensitivity / Settings.default.rotationSensitivity
+    }
+
+    private var moonAzimuthDegrees: Int {
+        Int((viewModel.moonAzimuth * 180 / .pi).rounded())
+    }
+
+    private var moonElevationDegrees: Int {
+        Int((viewModel.moonElevation * 180 / .pi).rounded())
     }
 }
 

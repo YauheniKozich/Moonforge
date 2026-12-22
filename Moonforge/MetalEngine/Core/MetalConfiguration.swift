@@ -33,6 +33,7 @@ struct MetalConfiguration {
         static let fireflyFragment = "fragment_firefly"
         static let rainVertex = "vertex_rain"
         static let rainFragment = "fragment_rain"
+        static let cloakDripVertex = "vertex_cloak_drip"
         static let rainSplashVertex = "vertex_rain_splash"
         static let rainSplashFragment = "fragment_rain_splash"
 
@@ -66,32 +67,43 @@ struct MetalConfiguration {
         // Moonless cylindrical panorama: UV offset, vertical scale (3:1 image), lunar intensity.
         static let panoramaMapping = SIMD4<Float>(0.5, 0.60, 3.0 / (2 * .pi), 1.5)
         // Independently positioned world-space disk; angles are radians.
-        static let azimuth: Float = 0.42
-        static let elevation: Float = 0.72
+        // Positioned in front of the model (+Z) so moonlight illuminates the face
+        // and shadows are cast behind her toward the arches (-Z).
+        static let azimuth: Float = 2.60
+        static let elevation: Float = 0.65
         static let angularRadius: Float = 0.055
         // Crater texture is sampled from the preserved original image, inside its painted disk.
         static let textureRegion = SIMD4<Float>(1370.0 / 1774.0, 196.0 / 887.0,
                                                 27.0 / 1774.0, 27.0 / 887.0)
         static let shadowCameraDistance: Float = 8.0
-        static let direction = simd_normalize(SIMD3<Float>(
-            sin(azimuth) * cos(elevation), sin(elevation), -cos(azimuth) * cos(elevation)
-        ))
+        static let direction = direction(azimuth: azimuth, elevation: elevation)
         static let directLightColor = SIMD3<Float>(0.72, 0.83, 1.0)
         static let directLightIntensity: Float = 3.5
 
-        static let shaderParameters: MoonParameters = {
-            let referenceUp = abs(direction.y) > 0.99 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
-            let right = simd_normalize(simd_cross(direction, referenceUp))
-            let up = simd_cross(right, direction)
+        static func direction(azimuth: Float, elevation: Float) -> SIMD3<Float> {
+            simd_normalize(SIMD3<Float>(
+                sin(azimuth) * cos(elevation), sin(elevation), -cos(azimuth) * cos(elevation)
+            ))
+        }
+
+        static func shaderParameters(azimuth: Float, elevation: Float) -> MoonParameters {
+            let dir = direction(azimuth: azimuth, elevation: elevation)
+            let referenceUp = abs(dir.y) > 0.99 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+            let right = simd_normalize(simd_cross(dir, referenceUp))
+            let up = simd_cross(right, dir)
             let radius = min(max(angularRadius, 0.001), 0.3)
             return MoonParameters(
                 panoramaMapping: panoramaMapping,
-                direction: SIMD4<Float>(direction, radius),
+                direction: SIMD4<Float>(dir, radius),
                 textureRegion: textureRegion,
                 rightAndTanRadius: SIMD4<Float>(right, tan(radius)),
                 up: SIMD4<Float>(up, 0)
             )
-        }()
+        }
+
+        static let shaderParameters: MoonParameters = shaderParameters(
+            azimuth: azimuth, elevation: elevation
+        )
     }
 
     // MARK: - Fog
@@ -297,9 +309,9 @@ extension MetalConfiguration {
         static let stoneVerticalRoughness: Float = 0.68
         static let stoneNonStoneRoughness: Float = 0.86
 
-        static let pedestalPuddleScale: Float = 2.1
-        static let pedestalPuddleRange = SIMD2<Float>(0.34, 0.62)
-        static let pedestalWetnessRange = SIMD2<Float>(0.24, 1.0)
+        static let pedestalPuddleScale: Float = 1.8
+        static let pedestalPuddleRange = SIMD2<Float>(0.20, 0.46)
+        static let pedestalWetnessRange = SIMD2<Float>(0.38, 1.0)
         static let floorPuddleScale: Float = 0.95
         static let floorPuddleRange = SIMD2<Float>(0.42, 0.66)
         static let floorWetnessRange = SIMD2<Float>(0.14, 0.96)
@@ -345,6 +357,7 @@ extension MetalConfiguration {
 
     struct Rain {
         static let dropCount = 1600
+        static let cloakDripCount = 48
         static let splashCount = 360
         static let centerFocusSplashCount = 160
 
@@ -442,12 +455,16 @@ extension MetalConfiguration {
         static let vignetteRange = SIMD2<Float>(0.35, 1.45)
         static let ditherStrength: Float = 1.0 / 255.0
 
-        static var shaderParameters: BloomParameters {
+        static func shaderParameters(edrHeadroom: Float = 1.0) -> BloomParameters {
             BloomParameters(
                 extractAndMix: SIMD4<Float>(extractThresholdRange.x, extractThresholdRange.y, upsampleDetailWeight, upsampleLowerWeight),
                 compositeAndVignette: SIMD4<Float>(compositeIntensity, vignetteIntensity, vignetteRange.x, vignetteRange.y),
-                ditherParams: SIMD4<Float>(ditherStrength, 0, 0, 0)
+                ditherParams: SIMD4<Float>(ditherStrength, max(edrHeadroom, 1.0), 0, 0)
             )
+        }
+
+        static var shaderParameters: BloomParameters {
+            shaderParameters()
         }
     }
 }

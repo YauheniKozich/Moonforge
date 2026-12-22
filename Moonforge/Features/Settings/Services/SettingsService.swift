@@ -22,6 +22,8 @@ final class UserDefaultsSettingsService: SettingsService {
         static let legacyDarkModeEnabled = "isDarkModeEnabled"
         static let targetFrameRate = "targetFrameRate"
         static let rotationSensitivity = "rotationSensitivity"
+        static let moonAzimuth = "moonAzimuth"
+        static let moonElevation = "moonElevation"
     }
 
     private let userDefaults: UserDefaults
@@ -43,10 +45,14 @@ final class UserDefaultsSettingsService: SettingsService {
 
         let targetFrameRate = userDefaults.object(forKey: Keys.targetFrameRate) as? Int ?? Settings.default.targetFrameRate
         let rotationSensitivity = userDefaults.object(forKey: Keys.rotationSensitivity) as? Double ?? Settings.default.rotationSensitivity
+        let moonAzimuth = userDefaults.object(forKey: Keys.moonAzimuth) as? Double ?? Settings.default.moonAzimuth
+        let moonElevation = userDefaults.object(forKey: Keys.moonElevation) as? Double ?? Settings.default.moonElevation
         return Settings(
             appearance: appearance,
             targetFrameRate: targetFrameRate,
-            rotationSensitivity: rotationSensitivity
+            rotationSensitivity: rotationSensitivity,
+            moonAzimuth: moonAzimuth,
+            moonElevation: moonElevation
         )
     }
 
@@ -55,6 +61,8 @@ final class UserDefaultsSettingsService: SettingsService {
         userDefaults.removeObject(forKey: Keys.legacyDarkModeEnabled)
         userDefaults.set(settings.targetFrameRate, forKey: Keys.targetFrameRate)
         userDefaults.set(settings.rotationSensitivity, forKey: Keys.rotationSensitivity)
+        userDefaults.set(settings.moonAzimuth, forKey: Keys.moonAzimuth)
+        userDefaults.set(settings.moonElevation, forKey: Keys.moonElevation)
     }
 }
 

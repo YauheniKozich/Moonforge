@@ -9,6 +9,7 @@ final class RainSystem: @unchecked Sendable {
     let matrix: simd_float4x4
 
     private let rainPipeline: MTLRenderPipelineState
+    private let dripPipeline: MTLRenderPipelineState
     private let splashPipeline: MTLRenderPipelineState
 
     init(device: MTLDevice, library: MTLLibrary, depthStencilFormat: MTLPixelFormat, sampleCount: Int) throws {
@@ -50,6 +51,10 @@ final class RainSystem: @unchecked Sendable {
 
         rainPipeline = try makePremultipliedPipeline(
             vertex: MetalConfiguration.Shaders.rainVertex,
+            fragment: MetalConfiguration.Shaders.rainFragment
+        )
+        dripPipeline = try makePremultipliedPipeline(
+            vertex: MetalConfiguration.Shaders.cloakDripVertex,
             fragment: MetalConfiguration.Shaders.rainFragment
         )
         splashPipeline = try makePremultipliedPipeline(
@@ -105,6 +110,9 @@ final class RainSystem: @unchecked Sendable {
 
         encoder.setRenderPipelineState(rainPipeline)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: MetalConfiguration.Rain.dropCount)
+
+        encoder.setRenderPipelineState(dripPipeline)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: MetalConfiguration.Rain.cloakDripCount)
 
         encoder.setRenderPipelineState(splashPipeline)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: MetalConfiguration.Rain.splashCount)

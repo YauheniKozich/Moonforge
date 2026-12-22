@@ -111,11 +111,18 @@ fragment float4 fragment_bloom_composite(BloomOutput in [[stage_in]], texture2d<
     float2 centeredUV = in.uv * 2.0 - 1.0;
     float vignette = 1.0 - params.compositeAndVignette.y * smoothstep(params.compositeAndVignette.z, params.compositeAndVignette.w, dot(centeredUV, centeredUV));
     hdr *= vignette;
-    // Fitted ACES tone mapping preserves bright-source detail for the SDR drawable.
-    float3 mapped = (hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14);
+    // Fitted ACES tone mapping preserves contrast; extend highlights up to EDR headroom on HDR displays.
+    float3 aces = (hdr * (2.51 * hdr + 0.03)) / (hdr * (2.43 * hdr + 0.59) + 0.14);
+    float headroom = params.ditherParams.y;
+    if (headroom > 1.01) {
+        float luma = dot(hdr, float3(0.2126, 0.7152, 0.0722));
+        float excess = max(luma - 0.85, 0.0);
+        float edrScale = 1.0 + (headroom - 1.0) * (excess / (excess + 1.5));
+        return float4(max(aces * edrScale, float3(0.0)), 1.0);
+    }
     float n1 = interleavedGradientNoise(in.position.xy);
     float n2 = interleavedGradientNoise(in.position.xy + float2(5.588238, 5.588238));
     float dither = (n1 + n2 - 1.0) * params.ditherParams.x;
-    float3 dithered = srgbToLinear(clamp(linearToSRGB(clamp(mapped, 0.0, 1.0)) + dither, 0.0, 1.0));
+    float3 dithered = srgbToLinear(clamp(linearToSRGB(clamp(aces, 0.0, 1.0)) + dither, 0.0, 1.0));
     return float4(dithered, 1);
 }

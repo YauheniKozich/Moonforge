@@ -290,7 +290,12 @@ final class BloomPostProcessor: @unchecked Sendable {
         return true
     }
 
-    func encodeComposite(frame: Frame, target: MTLTexture, commandBuffer: MTLCommandBuffer) -> Bool {
+    func encodeComposite(
+        frame: Frame,
+        target: MTLTexture,
+        commandBuffer: MTLCommandBuffer,
+        edrHeadroom: Float = 1.0
+    ) -> Bool {
         guard target.width > 0, target.height > 0 else { return false }
         var compositeScene = frame.scene
         #if canImport(MetalFX)
@@ -303,7 +308,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             compositeScene = upscaled
         }
         #endif
-        var bloomParams = MetalConfiguration.Bloom.shaderParameters
+        var bloomParams = MetalConfiguration.Bloom.shaderParameters(edrHeadroom: edrHeadroom)
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare

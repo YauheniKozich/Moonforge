@@ -594,4 +594,6 @@ private final class TestSceneService: SceneServiceProtocol {
     func isModelTextureEnabled() -> Bool {
         isTextureEnabled
     }
+
+    func updateMoon(azimuth: Float, elevation: Float) {}
 }

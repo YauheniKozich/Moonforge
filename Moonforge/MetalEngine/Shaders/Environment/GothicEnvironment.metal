@@ -212,6 +212,12 @@ fragment half4 fragment_stone_floor(StoneOutput in [[stage_in]], texture2d<half>
         : mix(env.wetnessRanges.z, env.wetnessRanges.w, puddleNoise);
     albedo *= half(mix(env.stoneSurfaceParams.x, env.stoneSurfaceParams.y, wetness));
 
+    // Soft contact AO under the model's feet on the pedestal.
+    if (pedestal) {
+        float footAO = mix(0.65, 1.0, smoothstep(0.06, 0.45, length(in.world.xz)));
+        albedo *= half(footAO);
+    }
+
     float3 flatNormal = n;
     float bumpStrength = mix(env.stoneBumpAndDarken.x, env.stoneBumpAndDarken.y, wetness);
     n = perturbStoneFloorNormal(stoneUV, stoneSampleH, stone, sampling, bumpStrength);
@@ -245,6 +251,24 @@ fragment half4 fragment_stone_floor(StoneOutput in [[stage_in]], texture2d<half>
     half3 color = shadeSurfaceWithCoat(stoneMaterial, coatF0, coatRoughness,
                                        in.world, n, waterNormal, view, false,
                                        visibility, envCube, moon, lighting);
+
+    // Subtle reflected silhouette of the model in nearby pedestal puddles.
+    if (pedestal && puddleNoise > 0.08) {
+        float3 refl = reflect(-view, waterNormal);
+        if (refl.y > 0.04) {
+            float horizSq = max(dot(refl.xz, refl.xz), 1e-4);
+            float tRay = -dot(in.world.xz, refl.xz) / horizSq;
+            if (tRay > 0.0 && tRay < 2.2) {
+                float3 hit = in.world + refl * tRay;
+                float radial = length(hit.xz);
+                float heightMask = smoothstep(-1.02, -0.82, hit.y) * (1.0 - smoothstep(0.35, 0.80, hit.y));
+                float silhouette = (1.0 - smoothstep(0.18, 0.44, radial)) * heightMask;
+                half reflMask = half(silhouette * puddleNoise * 0.55);
+                color = mix(color, color * half3(0.45h, 0.35h, 0.38h) + half3(0.06h, 0.01h, 0.012h), reflMask);
+            }
+        }
+    }
+
     color = applySceneFogWithView(color, in.world.y, view, viewDist, fog, moon.direction.xyz, lighting);
     return half4(color, 1.0h);
 }

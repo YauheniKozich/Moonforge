@@ -127,6 +127,10 @@ final class SceneViewModel: MetalRendererDelegate {
         rotationSensitivity = value
     }
 
+    func updateMoon(azimuth: Double, elevation: Double) {
+        (renderer as? LightingControlling)?.updateMoon(azimuth: Float(azimuth), elevation: Float(elevation))
+    }
+
     func clearError() {
         rendererError = nil
         geometryError = nil
