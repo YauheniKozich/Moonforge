@@ -116,7 +116,11 @@ struct SceneMetalView: UIViewRepresentable {
         }
         let size = uiView.bounds.size
         if size.width > 0, size.height > 0 {
-            let drawableSize = CGSize(width: size.width * nativeScale, height: size.height * nativeScale)
+            // Offscreen attachments are sized before the drawable is acquired.
+            let drawableSize = CGSize(
+                width: (size.width * nativeScale).rounded(),
+                height: (size.height * nativeScale).rounded()
+            )
             if metalView.drawableSize != drawableSize {
                 metalView.drawableSize = drawableSize
             }
@@ -147,9 +151,9 @@ struct SceneMetalView: UIViewRepresentable {
         let clear = MetalConfiguration.Scene.clearColor
         view.clearColor = MTLClearColorMake(clear.red, clear.green, clear.blue, clear.alpha)
         view.colorPixelFormat = .bgra8Unorm_srgb
-        view.depthStencilPixelFormat = .depth32Float
-        let maxSamples = MetalConfiguration.Scene.maxSampleCount
-        view.sampleCount = view.device?.supportsTextureSampleCount(maxSamples) == true ? maxSamples : 1
+        // Bloom composites the resolved HDR scene directly into the drawable.
+        view.depthStencilPixelFormat = .invalid
+        view.sampleCount = 1
         view.preferredFramesPerSecond = preferredFramesPerSecond
         view.isPaused = isPaused
         view.enableSetNeedsDisplay = false

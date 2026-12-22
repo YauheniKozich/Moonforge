@@ -225,6 +225,31 @@ struct TextureCacheTests {
         #expect(cache.count == 2)
     }
 
+    @Test
+    func testTracksAllocatedBytesAndEvictsByByteBudget() throws {
+        let texture1 = try createMockTexture()
+        let texture2 = try createMockTexture()
+        let texture3 = try createMockTexture()
+        let unitSize = MetalResourceMemory.byteSize(for: texture1)
+        #expect(unitSize > 0)
+
+        let cache = TextureCache(capacity: 10, maxTotalCostBytes: unitSize * 2)
+        cache.set("t1", texture: texture1)
+        cache.set("t2", texture: texture2)
+        #expect(cache.totalCostBytes == unitSize * 2)
+
+        cache.set("t3", texture: texture3)
+        #expect(cache.count == 2)
+        #expect(cache.totalCostBytes <= unitSize * 2)
+        #expect(cache.get("t1") == nil)
+        #expect(cache.get("t2") != nil)
+        #expect(cache.get("t3") != nil)
+        #expect(cache.evictions == 1)
+
+        cache.clear()
+        #expect(cache.totalCostBytes == 0)
+    }
+
     // MARK: - Helper Methods
 
     private func createMockTexture() throws -> MTLTexture {

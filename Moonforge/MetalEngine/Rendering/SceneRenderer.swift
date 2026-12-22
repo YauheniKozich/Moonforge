@@ -55,8 +55,8 @@ final class SceneRenderer: BaseRenderer {
         isEnvironmentLoading = true
         startEnvironmentLoad(
             library: library,
-            depthStencilPixelFormat: metalView.depthStencilPixelFormat,
-            sampleCount: metalView.sampleCount
+            depthStencilPixelFormat: MetalConfiguration.Scene.depthPixelFormat,
+            sampleCount: sceneSampleCount
         )
 
         // Prepare the initial model asynchronously; failures go to the renderer delegate.
@@ -86,7 +86,7 @@ final class SceneRenderer: BaseRenderer {
         depthStencilPixelFormat: MTLPixelFormat,
         sampleCount: Int
     ) {
-        let device = self.device
+        let commandQueue = self.commandQueue
         let lifecycleGen = currentLifecycleGeneration
         let envGeneration = environmentTaskLock.withLock { state -> UInt64 in
             state.task?.cancel()
@@ -105,7 +105,7 @@ final class SceneRenderer: BaseRenderer {
             }
             do {
                 let scene = try await GothicEnvironment.prepare(
-                    device: device,
+                    commandQueue: commandQueue,
                     library: library,
                     depthStencilPixelFormat: depthStencilPixelFormat,
                     sampleCount: sampleCount

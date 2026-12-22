@@ -28,7 +28,9 @@ final class ModelIOGeometry: GeometrySource {
         MetalConfiguration.Shaders.modelVertex,
         MetalConfiguration.Shaders.modelFragment
     )
+    let opaqueFragmentName: String? = MetalConfiguration.Shaders.modelOpaqueFragment
     let submeshes: [SubmeshGeometry]
+    let estimatedByteSize: Int
     let preferredCameraDistance: Float?
     let boundsSize: SIMD3<Float>?
     let isBlendingEnabled: Bool = true
@@ -56,7 +58,8 @@ final class ModelIOGeometry: GeometrySource {
         let asset = MDLAsset(url: url, vertexDescriptor: mdlDescriptor, bufferAllocator: allocator)
 
         try Task.checkCancellation()
-        asset.loadTextures()
+        // Intentionally skip asset.loadTextures() to avoid ModelIO's internal CMPhoto
+        // JPEG decode path (CVPixelBufferCreate err -6680) and control texture formats directly.
         let assetReady = CACurrentMediaTime()
 
         let (mdlMeshes, status) = try Self.prepareMeshes(in: asset, descriptor: mdlDescriptor)
@@ -88,8 +91,13 @@ final class ModelIOGeometry: GeometrySource {
         submeshes = try Self.makeSubmeshes(
             from: metalMeshes,
             device: device,
-            assetDirectory: url.deletingLastPathComponent(),
+            assetURL: url,
             logger: logger
+        )
+        estimatedByteSize = Self.calculateAllocatedByteSize(
+            primaryVertexBuffer: vertexBuffer,
+            primaryIndexBuffer: indexBuffer,
+            submeshes: submeshes
         )
         let now = CACurrentMediaTime()
         let assetMs = (assetReady - preparationStart) * 1000
@@ -111,6 +119,7 @@ final class ModelIOGeometry: GeometrySource {
         device: MTLDevice
     ) throws -> [(mdl: MDLMesh, mtk: MTKMesh)] {
         try mdlMeshes.map { mdlMesh in
+            try Task.checkCancellation()
             do {
                 return (mdlMesh, try MTKMesh(mesh: mdlMesh, device: device))
             } catch {
@@ -151,11 +160,12 @@ final class ModelIOGeometry: GeometrySource {
     private static func makeSubmeshes(
         from metalMeshes: [(mdl: MDLMesh, mtk: MTKMesh)],
         device: MTLDevice,
-        assetDirectory: URL,
+        assetURL: URL,
         logger: MetalLogger?
     ) throws -> [SubmeshGeometry] {
         var createdSubmeshes: [SubmeshGeometry] = []
         let textureLoader = MTKTextureLoader(device: device)
+        let context = TextureLoadContext(assetURL: assetURL, textureLoader: textureLoader, logger: logger)
 
         for (mdlMesh, mtkMesh) in metalMeshes {
             try Task.checkCancellation()
@@ -176,9 +186,7 @@ final class ModelIOGeometry: GeometrySource {
                 let material = mdlSubmesh?.material
                 let materialData = try Self.resolveMaterialData(
                     from: material,
-                    assetDirectory: assetDirectory,
-                    textureLoader: textureLoader,
-                    logger: logger
+                    context: context
                 )
 
                 let submesh = SubmeshGeometry(
@@ -198,7 +206,8 @@ final class ModelIOGeometry: GeometrySource {
                     metallic: materialData.metallic,
                     vertexBufferOffset: vertexBufferInfo.offset,
                     indexBufferOffset: indexBufferInfo.offset,
-                    sortCenter: try sortCenter(mesh: mdlMesh, submesh: mtkSubmesh)
+                    sortCenter: try sortCenter(mesh: mdlMesh, submesh: mtkSubmesh),
+                    isBaseColorTextureOpaque: materialData.isBaseColorTextureOpaque
                 )
                 createdSubmeshes.append(submesh)
             }
@@ -312,6 +321,37 @@ final class ModelIOGeometry: GeometrySource {
         return extent * scale
     }
 
+    private static func calculateAllocatedByteSize(
+        primaryVertexBuffer: MTLBuffer,
+        primaryIndexBuffer: MTLBuffer,
+        submeshes: [SubmeshGeometry]
+    ) -> Int {
+        var seen = Set<ObjectIdentifier>()
+        var total = 0
+
+        func add(_ resource: (any MTLResource)?) {
+            guard let resource else { return }
+            let root = MetalResourceMemory.rootObject(for: resource)
+            let id = ObjectIdentifier(root)
+            if seen.insert(id).inserted {
+                total += MetalResourceMemory.byteSize(for: root)
+            }
+        }
+
+        add(primaryVertexBuffer)
+        add(primaryIndexBuffer)
+        for submesh in submeshes {
+            add(submesh.vertexBuffer)
+            add(submesh.indexBuffer)
+            add(submesh.baseColorTexture)
+            add(submesh.normalTexture)
+            add(submesh.roughnessTexture)
+            add(submesh.metallicTexture)
+            add(submesh.emissiveTexture)
+        }
+        return total
+    }
+
     private static func readFloat3(from pointer: UnsafeMutableRawPointer) -> SIMD3<Float> {
         SIMD3<Float>(pointer.loadUnaligned(as: Float.self),
                      pointer.loadUnaligned(fromByteOffset: 4, as: Float.self),
@@ -322,220 +362,5 @@ final class ModelIOGeometry: GeometrySource {
         pointer.storeBytes(of: value.x, as: Float.self)
         pointer.storeBytes(of: value.y, toByteOffset: 4, as: Float.self)
         pointer.storeBytes(of: value.z, toByteOffset: 8, as: Float.self)
-    }
-}
-
-// MARK: - Material resolution
-
-extension ModelIOGeometry {
-    private struct MaterialData {
-        var baseColor = SIMD4<Float>(1, 1, 1, 1)
-        var baseColorTexture: MTLTexture?
-        var normalTexture: MTLTexture?
-        var roughnessTexture: MTLTexture?
-        var metallicTexture: MTLTexture?
-        var emissiveTexture: MTLTexture?
-        var emissiveColor: SIMD3<Float> = .zero
-        var roughness: Float = 1.0
-        var metallic: Float = 0.0
-    }
-
-    private static func resolveBaseColor(from material: MDLMaterial?) -> SIMD4<Float> {
-        guard let property = material?.property(with: .baseColor) else {
-            return SIMD4<Float>(1, 1, 1, 1)
-        }
-
-        switch property.type {
-        case .float4:
-            let color = property.float4Value
-            return SIMD4<Float>(color.x, color.y, color.z, color.w)
-
-        case .float3:
-            let color = property.float3Value
-            return SIMD4<Float>(color.x, color.y, color.z, 1)
-
-        case .float:
-            let value = property.floatValue
-            return SIMD4<Float>(value, value, value, 1)
-
-        case .color:
-            let color = property.float4Value
-            return SIMD4<Float>(color.x, color.y, color.z, color.w)
-
-        default:
-            return SIMD4<Float>(1, 1, 1, 1)
-        }
-    }
-
-    private static func resolveFloat(from material: MDLMaterial?, semantic: MDLMaterialSemantic, fallback: Float) -> Float {
-        guard let property = material?.property(with: semantic) else {
-            return fallback
-        }
-
-        switch property.type {
-        case .float:
-            return property.floatValue
-
-        case .float2:
-            return property.float2Value.x
-
-        case .float3:
-            return property.float3Value.x
-
-        case .float4:
-            return property.float4Value.x
-
-        default:
-            return fallback
-        }
-    }
-
-    private static func resolveColor3(from material: MDLMaterial?, semantic: MDLMaterialSemantic) -> SIMD3<Float> {
-        guard let property = material?.property(with: semantic) else {
-            return .zero
-        }
-
-        switch property.type {
-        case .float3:
-            let value = property.float3Value
-            return SIMD3<Float>(value.x, value.y, value.z)
-
-        case .float4:
-            let value = property.float4Value
-            return SIMD3<Float>(value.x, value.y, value.z)
-
-        case .color:
-            let value = property.float4Value
-            return SIMD3<Float>(value.x, value.y, value.z)
-
-        default:
-            return .zero
-        }
-    }
-
-    private static func resolveTexture(
-        from material: MDLMaterial?, semantic: MDLMaterialSemantic,
-        assetDirectory: URL, textureLoader: MTKTextureLoader,
-        options: [MTKTextureLoader.Option: Any], logger: MetalLogger?
-    ) throws -> MTLTexture? {
-        var requested = false
-        var lastFailure: String?
-        let mapName = String(describing: semantic)
-        for property in material?.properties(with: semantic) ?? [] {
-            let candidate: () throws -> MTLTexture
-            if let texture = property.textureSamplerValue?.texture {
-                candidate = { try textureLoader.newTexture(texture: texture, options: options) }
-            } else if property.type == .URL, let url = property.urlValue {
-                candidate = { try textureLoader.newTexture(URL: url, options: options) }
-            } else if property.type == .string, let path = property.stringValue, !path.isEmpty {
-                candidate = { try textureLoader.newTexture(URL: assetDirectory.appendingPathComponent(path), options: options) }
-            } else {
-                if property.type == .texture || property.type == .URL { requested = true }
-                continue
-            }
-            requested = true
-            do {
-                guard let texture = colorTextureView(try candidate(), options: options) else {
-                    throw MetalError.textureCreationFailed
-                }
-                logger?.log("Material '\(material?.name ?? "unnamed")' map=\(mapName): "
-                    + "\(texture.width)x\(texture.height), format=\(texture.pixelFormat.rawValue)", level: .debug)
-                return texture
-            } catch {
-                lastFailure = String(describing: error)
-                logger?.log("Material '\(material?.name ?? "unnamed")' map=\(mapName), property='\(property.name)': \(error)", level: .warning)
-            }
-        }
-        if requested {
-            throw MetalError.modelLoadingFailed("Material '\(material?.name ?? "unnamed")' texture map \(mapName) could not be loaded: "
-                + "\(lastFailure ?? "missing texture data or URL")")
-        }
-        return nil
-    }
-
-    private static func colorTextureView(
-        _ texture: MTLTexture,
-        options: [MTKTextureLoader.Option: Any]
-    ) -> MTLTexture? {
-        guard options[.SRGB] as? Bool == true else { return texture }
-        // ModelIO-backed textures can ignore the loader's SRGB option. Reinterpret
-        // their authored color bytes so Metal decodes them before lighting.
-        switch texture.pixelFormat {
-        case .rgba8Unorm:
-            return texture.makeTextureView(pixelFormat: .rgba8Unorm_srgb)
-
-        case .bgra8Unorm:
-            return texture.makeTextureView(pixelFormat: .bgra8Unorm_srgb)
-
-        default:
-            return texture
-        }
-    }
-
-    private static func resolveMaterialData(
-        from material: MDLMaterial?,
-        assetDirectory: URL,
-        textureLoader: MTKTextureLoader,
-        logger: MetalLogger?
-    ) throws -> MaterialData {
-        let colorOptions: [MTKTextureLoader.Option: Any] = [
-            .generateMipmaps: true,
-            .textureUsage: MTLTextureUsage.shaderRead.union(.pixelFormatView).rawValue,
-            .textureStorageMode: MTLStorageMode.private.rawValue,
-            .origin: MTKTextureLoader.Origin.bottomLeft,
-            .SRGB: true
-        ]
-
-        var dataOptions = colorOptions
-        dataOptions[.SRGB] = false
-        let baseColorTexture = try resolveTexture(
-            from: material,
-            semantic: .baseColor,
-            assetDirectory: assetDirectory,
-            textureLoader: textureLoader,
-            options: colorOptions, logger: logger
-        )
-        let emissiveTexture = try resolveTexture(
-            from: material,
-            semantic: .emission,
-            assetDirectory: assetDirectory,
-            textureLoader: textureLoader,
-            options: colorOptions, logger: logger
-        )
-        let metallicTexture = try resolveTexture(
-            from: material,
-            semantic: .metallic,
-            assetDirectory: assetDirectory,
-            textureLoader: textureLoader,
-            options: dataOptions, logger: logger
-        )
-        let roughnessTexture = try resolveTexture(
-            from: material,
-            semantic: .roughness,
-            assetDirectory: assetDirectory,
-            textureLoader: textureLoader,
-            options: dataOptions, logger: logger
-        )
-        return MaterialData(
-            baseColor: baseColorTexture == nil ? resolveBaseColor(from: material) : SIMD4<Float>(repeating: 1),
-            baseColorTexture: baseColorTexture,
-            normalTexture: try resolveTexture(
-                from: material,
-                semantic: .tangentSpaceNormal,
-                assetDirectory: assetDirectory,
-                textureLoader: textureLoader,
-                options: dataOptions, logger: logger
-            ),
-            roughnessTexture: roughnessTexture,
-            metallicTexture: metallicTexture,
-            emissiveTexture: emissiveTexture,
-            emissiveColor: emissiveTexture == nil ? resolveColor3(from: material, semantic: .emission) : SIMD3<Float>(repeating: 1),
-            roughness: roughnessTexture == nil
-                ? resolveFloat(from: material, semantic: .roughness, fallback: 1.0)
-                : 1.0,
-            metallic: metallicTexture == nil
-                ? resolveFloat(from: material, semantic: .metallic, fallback: 0.0)
-                : 1.0
-        )
     }
 }

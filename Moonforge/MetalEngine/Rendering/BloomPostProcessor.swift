@@ -1,3 +1,6 @@
+#if canImport(MetalFX)
+@preconcurrency import MetalFX
+#endif
 @preconcurrency import MetalKit
 
 /// Mutable CPU state is accessed only under FrameRenderer.bloomLock. Frame textures are
@@ -8,7 +11,12 @@ final class BloomPostProcessor: @unchecked Sendable {
 
     struct Frame: @unchecked Sendable {
         let scene: MTLTexture
+        let upscaledScene: MTLTexture?
+        #if canImport(MetalFX)
+        let spatialScaler: (any MTLFXSpatialScaler)?
+        #endif
         let multisample: MTLTexture?
+        let depth: MTLTexture
         let downsampleChain: [MTLTexture]
         let upsampleChain: [MTLTexture]
 
@@ -23,10 +31,11 @@ final class BloomPostProcessor: @unchecked Sendable {
     private let upsample: MTLComputePipelineState
     private let composite: MTLRenderPipelineState
     private var cachedFrame: Frame?
-    private var cachedSampleCount = 0
+    private let sceneSampleCount: Int
 
-    init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws {
+    init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat, sceneSampleCount: Int) throws {
         self.device = device
+        self.sceneSampleCount = sceneSampleCount
         func function(_ name: String) throws -> MTLFunction {
             guard let function = library.makeFunction(name: name) else { throw MetalError.shaderFunctionNotFound(name) }
             return function
@@ -41,10 +50,15 @@ final class BloomPostProcessor: @unchecked Sendable {
         composite = try device.makeRenderPipelineState(descriptor: descriptor)
     }
 
-    func frame(for pass: MTLRenderPassDescriptor) -> Frame? {
-        guard let target = pass.colorAttachments[0].texture else { return nil }
-        if let cachedFrame, cachedFrame.scene.width == target.width,
-           cachedFrame.scene.height == target.height, cachedSampleCount == target.sampleCount {
+    func frame(for size: CGSize, outputSize: CGSize? = nil) -> Frame? {
+        guard let width = Int(exactly: size.width.rounded()), width > 0,
+              let height = Int(exactly: size.height.rounded()), height > 0 else { return nil }
+        let targetWidth = max(width, Int((outputSize?.width ?? size.width).rounded()))
+        let targetHeight = max(height, Int((outputSize?.height ?? size.height).rounded()))
+        if let cachedFrame, cachedFrame.scene.width == width,
+           cachedFrame.scene.height == height,
+           (cachedFrame.upscaledScene?.width ?? width) == targetWidth,
+           (cachedFrame.upscaledScene?.height ?? height) == targetHeight {
             return cachedFrame
         }
         func texture(width: Int, height: Int, format: MTLPixelFormat, usage: MTLTextureUsage) -> MTLTexture? {
@@ -53,11 +67,41 @@ final class BloomPostProcessor: @unchecked Sendable {
             descriptor.usage = usage
             return device.makeTexture(descriptor: descriptor)
         }
+
+        var upscaledScene: MTLTexture?
+        var sceneUsage: MTLTextureUsage = [.renderTarget, .shaderRead]
+        #if canImport(MetalFX)
+        var spatialScaler: (any MTLFXSpatialScaler)?
+        if (targetWidth != width || targetHeight != height),
+           MTLFXSpatialScalerDescriptor.supportsDevice(device) {
+            let scalerDesc = MTLFXSpatialScalerDescriptor()
+            scalerDesc.inputWidth = width
+            scalerDesc.inputHeight = height
+            scalerDesc.outputWidth = targetWidth
+            scalerDesc.outputHeight = targetHeight
+            scalerDesc.colorTextureFormat = Self.scenePixelFormat
+            scalerDesc.outputTextureFormat = Self.scenePixelFormat
+            scalerDesc.colorProcessingMode = .hdr
+            if let scaler = scalerDesc.makeSpatialScaler(device: device),
+               let output = texture(
+                   width: targetWidth,
+                   height: targetHeight,
+                   format: Self.scenePixelFormat,
+                   usage: scaler.outputTextureUsage.union(.shaderRead)
+               ) {
+                output.label = "Scene HDR MetalFX Upscaled"
+                sceneUsage.formUnion(scaler.colorTextureUsage)
+                spatialScaler = scaler
+                upscaledScene = output
+            }
+        }
+        #endif
+
         guard let scene = texture(
-            width: target.width,
-            height: target.height,
+            width: width,
+            height: height,
             format: Self.scenePixelFormat,
-            usage: [.renderTarget, .shaderRead]
+            usage: sceneUsage
         ) else {
             return nil
         }
@@ -67,8 +111,8 @@ final class BloomPostProcessor: @unchecked Sendable {
         downsampleChain.reserveCapacity(Self.pyramidLevels)
         upsampleChain.reserveCapacity(Self.pyramidLevels - 1)
 
-        var levelWidth = max(1, (target.width + 3) / 4)
-        var levelHeight = max(1, (target.height + 3) / 4)
+        var levelWidth = max(1, (width + 3) / 4)
+        var levelHeight = max(1, (height + 3) / 4)
         for level in 0..<Self.pyramidLevels {
             guard let downTex = texture(width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]) else {
                 return nil
@@ -84,33 +128,50 @@ final class BloomPostProcessor: @unchecked Sendable {
             levelHeight = max(1, (levelHeight + 1) / 2)
         }
 
+        // Depth and MSAA color live only for the scene pass. Bloom reads the resolved scene.
+        let attachment = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: MetalConfiguration.Scene.depthPixelFormat,
+            width: width, height: height, mipmapped: false
+        )
+        attachment.textureType = sceneSampleCount > 1 ? .type2DMultisample : .type2D
+        attachment.sampleCount = sceneSampleCount
+        attachment.storageMode = device.supportsFamily(.apple1) ? .memoryless : .private
+        attachment.usage = .renderTarget
+        guard let depth = device.makeTexture(descriptor: attachment) else { return nil }
+        depth.label = "Scene depth"
+
         var multisample: MTLTexture?
-        if target.sampleCount > 1 {
-            let descriptor = MTLTextureDescriptor()
-            descriptor.textureType = .type2DMultisample
-            descriptor.pixelFormat = Self.scenePixelFormat
-            descriptor.width = target.width
-            descriptor.height = target.height
-            descriptor.sampleCount = target.sampleCount
-            descriptor.storageMode = .private
-            descriptor.usage = .renderTarget
-            guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-            multisample = texture
+        if sceneSampleCount > 1 {
+            attachment.pixelFormat = Self.scenePixelFormat
+            guard let color = device.makeTexture(descriptor: attachment) else { return nil }
+            color.label = "Scene HDR MSAA"
+            multisample = color
         }
-        let frame = Frame(scene: scene, multisample: multisample, downsampleChain: downsampleChain, upsampleChain: upsampleChain)
+        #if canImport(MetalFX)
+        let frame = Frame(
+            scene: scene, upscaledScene: upscaledScene, spatialScaler: spatialScaler,
+            multisample: multisample, depth: depth,
+            downsampleChain: downsampleChain, upsampleChain: upsampleChain
+        )
+        #else
+        let frame = Frame(
+            scene: scene, upscaledScene: upscaledScene,
+            multisample: multisample, depth: depth,
+            downsampleChain: downsampleChain, upsampleChain: upsampleChain
+        )
+        #endif
         cachedFrame = frame
-        cachedSampleCount = target.sampleCount
         return frame
     }
 
-    func scenePass(frame: Frame, original: MTLRenderPassDescriptor) -> MTLRenderPassDescriptor {
+    func scenePass(frame: Frame, clearColor: MTLClearColor) -> MTLRenderPassDescriptor {
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = frame.multisample ?? frame.scene
         pass.colorAttachments[0].resolveTexture = frame.multisample == nil ? nil : frame.scene
-        pass.colorAttachments[0].loadAction = original.colorAttachments[0].loadAction
-        pass.colorAttachments[0].clearColor = original.colorAttachments[0].clearColor
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor = clearColor
         pass.colorAttachments[0].storeAction = frame.multisample == nil ? .store : .multisampleResolve
-        pass.depthAttachment.texture = original.depthAttachment.texture
+        pass.depthAttachment.texture = frame.depth
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.clearDepth = 1
         pass.depthAttachment.storeAction = .dontCare
@@ -127,7 +188,7 @@ final class BloomPostProcessor: @unchecked Sendable {
         )
     }
 
-    func encode(frame: Frame, original: MTLRenderPassDescriptor, commandBuffer: MTLCommandBuffer) {
+    func encodePyramid(frame: Frame, commandBuffer: MTLCommandBuffer) -> Bool {
         let threads = MTLSize(width: 8, height: 8, depth: 1)
         var bloomParams = MetalConfiguration.Bloom.shaderParameters
 
@@ -167,14 +228,14 @@ final class BloomPostProcessor: @unchecked Sendable {
             return true
         }
 
-        guard encodeExtract(source: frame.scene, destination: frame.downsampleChain[0]) else { return }
+        guard encodeExtract(source: frame.scene, destination: frame.downsampleChain[0]) else { return false }
 
         for level in 1..<frame.downsampleChain.count {
             guard encodeDownsample(
                 source: frame.downsampleChain[level - 1],
                 destination: frame.downsampleChain[level],
                 level: level
-            ) else { return }
+            ) else { return false }
         }
 
         for level in stride(from: frame.upsampleChain.count - 1, through: 0, by: -1) {
@@ -186,25 +247,38 @@ final class BloomPostProcessor: @unchecked Sendable {
                 detail: frame.downsampleChain[level],
                 destination: frame.upsampleChain[level],
                 level: level
-            ) else { return }
+            ) else { return false }
         }
 
-        encodeComposite(frame: frame, original: original, commandBuffer: commandBuffer)
+        return true
     }
 
-    private func encodeComposite(frame: Frame, original: MTLRenderPassDescriptor, commandBuffer: MTLCommandBuffer) {
+    func encodeComposite(frame: Frame, target: MTLTexture, commandBuffer: MTLCommandBuffer) -> Bool {
+        guard target.width > 0, target.height > 0 else { return false }
+        var compositeScene = frame.scene
+        #if canImport(MetalFX)
+        if let scaler = frame.spatialScaler, let upscaled = frame.upscaledScene {
+            scaler.colorTexture = frame.scene
+            scaler.inputContentWidth = frame.scene.width
+            scaler.inputContentHeight = frame.scene.height
+            scaler.outputTexture = upscaled
+            scaler.encode(commandBuffer: commandBuffer)
+            compositeScene = upscaled
+        }
+        #endif
         var bloomParams = MetalConfiguration.Bloom.shaderParameters
         let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = original.colorAttachments[0].resolveTexture ?? original.colorAttachments[0].texture
+        pass.colorAttachments[0].texture = target
         pass.colorAttachments[0].loadAction = .dontCare
         pass.colorAttachments[0].storeAction = .store
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
         encoder.label = "Bloom composite"
         encoder.setRenderPipelineState(composite)
-        encoder.setFragmentTexture(frame.scene, index: 0)
+        encoder.setFragmentTexture(compositeScene, index: 0)
         encoder.setFragmentTexture(frame.finalBloomTexture, index: 1)
         encoder.setFragmentBytes(&bloomParams, length: MemoryLayout<BloomParameters>.stride, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
+        return true
     }
 }

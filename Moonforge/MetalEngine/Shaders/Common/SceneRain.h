@@ -4,7 +4,9 @@
 using namespace metal;
 
 inline float rainHash21(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
 }
 
 inline float rainDepthMin2x2(depth2d<float> rainDepth, float2 uv) {
@@ -29,59 +31,64 @@ inline float rainSkyVisibility(float3 world, float3 normal, constant float4x4& r
     float2 uv = ndc.xy * float2(0.5, -0.5) + 0.5;
     if (any(uv < 0.0) || any(uv > 1.0) || ndc.z < 0.0 || ndc.z > 1.0) return 1.0;
 
-    float radius = 1.5 / float(rainDepth.get_width());
     float compareDepth = ndc.z - 0.004;
-    float visibility = 0.0;
-    visibility += rainDepth.sample_compare(comparison, uv + float2(-radius, -radius), compareDepth);
-    visibility += rainDepth.sample_compare(comparison, uv + float2( radius, -radius), compareDepth);
-    visibility += rainDepth.sample_compare(comparison, uv + float2(-radius,  radius), compareDepth);
-    visibility += rainDepth.sample_compare(comparison, uv + float2( radius,  radius), compareDepth);
-    return visibility * 0.25;
+    return rainDepth.sample_compare(comparison, uv, compareDepth);
+}
+
+inline float2 rainRippleLayerInv(float2 uv, float time, float cyclesPer1024, float seedBias,
+                                 float invWidthSq, float slopeScale = 0.0036, float secondaryWeight = 1.0) {
+    float2 cell = floor(uv);
+    half2 local = half2(fract(uv));
+    half h1 = half(rainHash21(cell + float2(seedBias, seedBias * 1.73)));
+    half h2 = half(rainHash21(cell * 1.37 + float2(19.1, 7.3) + seedBias));
+    half h3 = half(rainHash21(cell * 2.11 + float2(3.7, 29.9) + seedBias));
+
+    // Center stays within [0.28, 0.72] and max radius <= 0.24 so rings stay inside one cell.
+    half2 center = half2(0.28h + 0.44h * h1, 0.28h + 0.44h * h2);
+    half age = half(fract(time * (cyclesPer1024 / 1024.0))) + h3;
+    age -= floor(age);
+
+    half2 delta = local - center;
+    half dist = length(delta);
+    if (dist < 0.0005h || dist > 0.24h) return float2(0.0);
+
+    half invW = half(invWidthSq);
+    half d1 = dist - age * 0.23h;
+    half e1 = exp2(-d1 * d1 * invW * 1.442695h);
+    half slope = (-2.0h * d1 * invW) * e1;
+
+    if (secondaryWeight > 0.0) {
+        half active2 = step(0.18h, age);
+        half d2 = dist - max(0.0h, age - 0.18h) * 0.21h;
+        half e2 = 0.45h * exp2(-d2 * d2 * invW * 1.442695h) * active2 * half(secondaryWeight);
+        slope += (-2.0h * d2 * invW) * e2;
+    }
+
+    half fade = (1.0h - smoothstep(0.55h, 1.0h, age)) * smoothstep(0.0h, 0.06h, age);
+    half2 result = (delta / dist) * clamp(slope * half(slopeScale), -0.45h, 0.45h) * fade;
+    return float2(result);
 }
 
 inline float2 rainRippleLayer(float2 uv, float time, float cyclesPer1024, float seedBias,
-                              float waveWidth = 0.021, float slopeScale = 0.0036, bool secondaryWave = true) {
-    float2 cell = floor(uv);
-    float2 local = fract(uv);
-    float h1 = rainHash21(cell + float2(seedBias, seedBias * 1.73));
-    float h2 = rainHash21(cell * 1.37 + float2(19.1, 7.3) + seedBias);
-    float h3 = rainHash21(cell * 2.11 + float2(3.7, 29.9) + seedBias);
-
-    // Center stays within [0.28, 0.72] and max radius <= 0.24 so rings stay inside one cell.
-    float2 center = float2(0.28 + 0.44 * h1, 0.28 + 0.44 * h2);
-    float age = fract(time * (cyclesPer1024 / 1024.0) + h3);
-
-    float2 delta = local - center;
-    float dist = length(delta);
-    if (dist < 0.0005 || dist > 0.24) return float2(0.0);
-
+                              float waveWidth = 0.021, float slopeScale = 0.0036, float secondaryWeight = 1.0) {
     float invWidthSq = 1.0 / (waveWidth * waveWidth);
-    float d1 = dist - age * 0.23;
-    float e1 = exp(-d1 * d1 * invWidthSq);
-    float slope = (-2.0 * d1 * invWidthSq) * e1;
-
-    if (secondaryWave) {
-        float active2 = step(0.18, age);
-        float d2 = dist - max(0.0, age - 0.18) * 0.21;
-        float e2 = 0.45 * exp(-d2 * d2 * invWidthSq) * active2;
-        slope += (-2.0 * d2 * invWidthSq) * e2;
-    }
-
-    float fade = (1.0 - smoothstep(0.55, 1.0, age)) * smoothstep(0.0, 0.06, age);
-    return (delta / dist) * clamp(slope * slopeScale, -0.45, 0.45) * fade;
+    return rainRippleLayerInv(uv, time, cyclesPer1024, seedBias, invWidthSq, slopeScale, secondaryWeight);
 }
 
 inline float3 rainRipplesNormal(float3 n, float2 worldXZ, float sceneTime, float distanceFade,
-                                float waveWidth = 0.021, float slopeScale = 0.0036) {
-    if (distanceFade <= 0.001) return n;
-    float2 uv1 = worldXZ * 2.2;
-    float2 uv2 = float2(worldXZ.x * 0.8 - worldXZ.y * 0.6, worldXZ.x * 0.6 + worldXZ.y * 0.8) * 3.3 + float2(4.7, 9.2);
-    float2 uv3 = float2(worldXZ.x * 0.6 + worldXZ.y * 0.8, -worldXZ.x * 0.8 + worldXZ.y * 0.6) * 4.5 + float2(11.3, 2.9);
+                                float strength, float waveWidth, float slopeScale) {
+    if (strength <= 0.001) return n;
 
-    float2 grad = rainRippleLayer(uv1, sceneTime, 1536.0, 1.0, waveWidth, slopeScale, true)
-                + rainRippleLayer(uv2, sceneTime, 2048.0, 7.0, waveWidth, slopeScale, true) * 0.85
-                + rainRippleLayer(uv3, sceneTime, 2560.0, 13.0, waveWidth, slopeScale, true) * 0.70;
-    float3 rippled = float3(n.x + grad.x * distanceFade, n.y, n.z + grad.y * distanceFade);
+    // Only distance controls detail. Exposure and wetness scale the final slope.
+    float fine = smoothstep(0.85, 1.0, distanceFade);
+    float medium = smoothstep(0.35, 0.65, distanceFade);
+    float invWidthSq = 1.0 / (waveWidth * waveWidth);
+    float2 grad = rainRippleLayerInv(worldXZ * 2.2, sceneTime, 1536.0, 1.0, invWidthSq, slopeScale, fine);
+    if (medium > 0.0) {
+        float2 uv2 = float2(worldXZ.x * 0.8 - worldXZ.y * 0.6, worldXZ.x * 0.6 + worldXZ.y * 0.8) * 3.3 + float2(4.7, 9.2);
+        grad += rainRippleLayerInv(uv2, sceneTime, 2048.0, 7.0, invWidthSq, slopeScale, fine) * (0.85 * medium);
+    }
+    float3 rippled = float3(n.x + grad.x * strength, n.y, n.z + grad.y * strength);
     return normalize(rippled);
 }
 
@@ -89,22 +96,22 @@ inline float3 rainDripProjection(float2 uv, float sceneTime, float seedBias) {
     // Returns (normalShiftX, normalShiftY, trailWetness) for gravity-aligned rain streaks.
     float2 gridUV = float2(uv.x * 11.5, uv.y * 3.6);
     float2 cell = floor(gridUV);
-    float2 local = fract(gridUV);
+    half2 local = half2(fract(gridUV));
 
-    float h1 = rainHash21(float2(cell.x, seedBias));
-    float h2 = rainHash21(cell + float2(seedBias * 2.1, 5.7));
-    float cycles = floor(mix(480.0, 960.0, h1));
-    float dropY = 1.0 - fract(sceneTime * (cycles / 1024.0) + h2 + cell.y * 0.37);
-    float sway = sin(gridUV.y * 5.2 + h1 * 12.0) * 0.07;
-    float cx = 0.5 + sway + (h2 - 0.5) * 0.24;
+    half h1 = half(rainHash21(float2(cell.x, seedBias)));
+    half h2 = half(rainHash21(cell + float2(seedBias * 2.1, 5.7)));
+    float cycles = floor(mix(480.0, 960.0, float(h1)));
+    half dropY = 1.0h - half(fract(sceneTime * (cycles / 1024.0) + float(h2) + cell.y * 0.37));
+    half sway = sin(half(gridUV.y) * 5.2h + h1 * 12.0h) * 0.07h;
+    half cx = 0.5h + sway + (h2 - 0.5h) * 0.24h;
 
-    float2 d = float2((local.x - cx) * 0.65, local.y - dropY);
-    float r = length(d);
-    float dropMask = smoothstep(0.14, 0.03, r);
-    float trail = smoothstep(0.075, 0.0, abs(local.x - cx))
-        * smoothstep(0.75, 0.0, local.y - dropY)
+    half2 d = half2((local.x - cx) * 0.65h, local.y - dropY);
+    half r = length(d);
+    half dropMask = smoothstep(0.14h, 0.03h, r);
+    half trail = smoothstep(0.075h, 0.0h, abs(local.x - cx))
+        * smoothstep(0.75h, 0.0h, local.y - dropY)
         * step(dropY, local.y);
-    float2 bulge = r > 0.0001 ? (d / r) * dropMask * 0.38 : float2(0.0);
-    return float3(bulge.x, bulge.y, saturate(trail * 0.85 + dropMask));
+    half2 bulge = r > 0.0001h ? (d / r) * dropMask * 0.38h : half2(0.0h);
+    return float3(bulge.x, bulge.y, saturate(trail * 0.85h + dropMask));
 }
 #endif

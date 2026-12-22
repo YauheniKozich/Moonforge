@@ -10,6 +10,8 @@
 import MetalKit
 import os
 
+private let drawableSignpostLog = OSLog(subsystem: "qwerty.MyMetal", category: "Drawable")
+
 // MARK: - Base Renderer
 
 /// Base renderer with common Metal infrastructure.
@@ -48,7 +50,8 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     private(set) var shaderLibrary: MTLLibrary?
     private weak var metalView: MTKView?
     private var colorPixelFormat: MTLPixelFormat?
-    private var depthPixelFormat: MTLPixelFormat?
+    let sceneSampleCount: Int
+    private let depthPixelFormat = MetalConfiguration.Scene.depthPixelFormat
     private let geometryRegistry = GeometryRegistry()
     private var currentGeometryKey: String?
     private var modelLoadStatus: ModelLoadStatus = .notApplicable
@@ -83,8 +86,14 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     private var renderState = RenderState()
 
     private struct RenderState {
-        var currentGeometry: GeometrySource?
+        // Camera changes rebuild the snapshot without changing either light-space depth map.
+        private(set) var geometryID = UUID()
+        var currentGeometry: GeometrySource? {
+            didSet { geometryID = UUID() }
+        }
         var currentPipeline: MTLRenderPipelineState?
+        var alphaTestPipelines: AlphaTestPipelines?
+        var currentOpaquePipeline: MTLRenderPipelineState?
         var currentDepthStencil: MTLDepthStencilState?
         var didLogResourcesNotReady: Bool = false
     }
@@ -106,6 +115,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         configuration: MetalConfiguration
     ) {
         self.device = device
+        sceneSampleCount = MetalConfiguration.Scene.sampleCount(for: device)
         self.commandQueue = commandQueue
         let transparentDepth = MTLDepthStencilDescriptor()
         transparentDepth.depthCompareFunction = .less
@@ -171,7 +181,6 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         logger.log("Starting setup [sessionId=\(sessionId)]", level: .info)
         self.metalView = metalView
         colorPixelFormat = BloomPostProcessor.scenePixelFormat
-        depthPixelFormat = metalView.depthStencilPixelFormat
         updateDrawableSize(metalView.drawableSize)
 
         let library: MTLLibrary
@@ -185,7 +194,9 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
         guard transparentDepthStencil != nil else { throw MetalError.bufferCreationFailed }
         createSampler()
-        let bloom = try BloomPostProcessor(device: device, library: library, format: metalView.colorPixelFormat)
+        let bloom = try BloomPostProcessor(
+            device: device, library: library, format: metalView.colorPixelFormat, sceneSampleCount: sceneSampleCount
+        )
         frameRenderer.bloomLock.withLock { $0 = bloom }
 
         if textureRepository.hasBundledTexture {
@@ -205,12 +216,21 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     private(set) var geometrySwitchError: Error?
 
+    private func depthFragment(for geometry: GeometrySource, library: MTLLibrary) -> MTLFunction? {
+        guard geometry.shaderNames.vertex == MetalConfiguration.Shaders.modelVertex,
+              geometry.shaderNames.fragment == MetalConfiguration.Shaders.modelFragment,
+              geometry.submeshes.contains(where: { $0.useBaseColorTexture && !$0.isBaseColorTextureOpaque }),
+              geometry.submeshes.allSatisfy(\.hasNormalizedAlpha)
+        else { return nil }
+        return library.makeFunction(name: MetalConfiguration.Shaders.modelDepthFragment)
+    }
+
     func switchGeometry(to geometry: GeometrySource) {
         geometryRequestID &+= 1
         geometrySwitchError = nil
         do {
             guard let library = shaderLibrary else { throw MetalError.libraryCreationFailed }
-            guard let colorPixelFormat, let depthPixelFormat else {
+            guard let colorPixelFormat else {
                 throw MetalError.pipelineCreationFailed("Pixel formats are not configured")
             }
             guard let vertex = library.makeFunction(name: geometry.shaderNames.vertex),
@@ -221,15 +241,31 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
                 vertexFunction: vertex, fragmentFunction: fragment,
                 vertexDescriptor: geometry.vertexDescriptor,
                 colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
-                sampleCount: metalView?.sampleCount ?? 1,
+                sampleCount: sceneSampleCount,
                 isBlendingEnabled: geometry.isBlendingEnabled
             )
+            func unblendedPipeline(_ function: MTLFunction) throws -> MTLRenderPipelineState {
+                try pipelineManager.createPipeline(
+                    vertexFunction: vertex, fragmentFunction: function,
+                    vertexDescriptor: geometry.vertexDescriptor,
+                    colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
+                    sampleCount: sceneSampleCount
+                )
+            }
+            let alphaTestPipelines = try depthFragment(for: geometry, library: library).map { mask in
+                try AlphaTestPipelines(depth: unblendedPipeline(mask), color: unblendedPipeline(fragment))
+            }
+            let opaquePipeline = try geometry.opaqueFragmentName
+                .flatMap { library.makeFunction(name: $0) }
+                .map(unblendedPipeline)
             guard let depth = pipelineManager.depthStencilState(for: depthPixelFormat) else {
                 throw MetalError.pipelineCreationFailed("Depth stencil state could not be created")
             }
             // Commit only after every resource is ready; a failed switch keeps the prior scene intact.
             renderState.currentGeometry = geometry
             renderState.currentPipeline = pipeline
+            renderState.currentOpaquePipeline = opaquePipeline
+            renderState.alphaTestPipelines = alphaTestPipelines
             renderState.currentDepthStencil = depth
             renderState.didLogResourcesNotReady = false
             currentGeometryKey = nil
@@ -282,7 +318,6 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
             try Task.checkCancellation()
             if let library = shaderLibrary,
                let colorPixelFormat,
-               let depthPixelFormat,
                let vertex = library.makeFunction(name: geometry.shaderNames.vertex),
                let fragment = library.makeFunction(name: geometry.shaderNames.fragment) {
                 _ = try await pipelineManager.createPipelineAsync(
@@ -291,9 +326,24 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
                     vertexDescriptor: geometry.vertexDescriptor,
                     colorPixelFormat: colorPixelFormat,
                     depthStencilPixelFormat: depthPixelFormat,
-                    sampleCount: metalView?.sampleCount ?? 1,
+                    sampleCount: sceneSampleCount,
                     isBlendingEnabled: geometry.isBlendingEnabled
                 )
+                var unblended: [MTLFunction] = []
+                if let mask = depthFragment(for: geometry, library: library) {
+                    unblended += [mask, fragment]
+                }
+                if let name = geometry.opaqueFragmentName, let opaque = library.makeFunction(name: name) {
+                    unblended.append(opaque)
+                }
+                for function in unblended {
+                    _ = try await pipelineManager.createPipelineAsync(
+                        vertexFunction: vertex, fragmentFunction: function,
+                        vertexDescriptor: geometry.vertexDescriptor,
+                        colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
+                        sampleCount: sceneSampleCount
+                    )
+                }
                 try Task.checkCancellation()
             }
         } catch {
@@ -380,12 +430,35 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         frameRenderer.environmentLock.withLock { $0 = environment }
     }
 
+    func draw(in view: MTKView) {
+        submitFrame(size: view.drawableSize, clearColor: view.clearColor) {
+            let signpostID = OSSignpostID(log: drawableSignpostLog)
+            os_signpost(.begin, log: drawableSignpostLog, name: "currentDrawable", signpostID: signpostID)
+            let drawable = view.currentDrawable
+            os_signpost(.end, log: drawableSignpostLog, name: "currentDrawable", signpostID: signpostID)
+            guard let drawable else { return nil }
+            return (drawable, drawable.texture)
+        }
+    }
+
     nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
+        guard let color = renderPassDescriptor.colorAttachments[0],
+              let target = color.resolveTexture ?? color.texture else { return }
+        submitFrame(size: CGSize(width: target.width, height: target.height), clearColor: color.clearColor) {
+            (drawable, target)
+        }
+    }
+
+    private nonisolated func submitFrame(
+        size: CGSize,
+        clearColor: MTLClearColor,
+        acquireTarget: () -> FrameRenderer.PresentationTarget?
+    ) {
         guard frameRenderer.submit(
-            drawable: drawable,
-            renderPassDescriptor: renderPassDescriptor,
+            size: size, clearColor: clearColor,
             commandQueue: commandQueue,
-            transparentDepthStencil: transparentDepthStencil
+            transparentDepthStencil: transparentDepthStencil,
+            acquireTarget: acquireTarget
         ) else { return }
         // Count submitted frames, independently of input-driven snapshot updates.
         let (_, updatedFPS) = timingComponent.updateFrame()
@@ -423,6 +496,8 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
             renderState.currentGeometry = nil
             renderState.currentPipeline = nil
+            renderState.currentOpaquePipeline = nil
+            renderState.alphaTestPipelines = nil
             renderState.currentDepthStencil = nil
 
             frameRenderer.snapshotLock.withLock { $0 = nil }
@@ -467,8 +542,11 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
         let snapshot = SnapshotBuilder.build(
             geometry: geometry,
+            geometryID: renderState.geometryID,
             resources: .init(
                 pipeline: pipeline,
+                opaquePipeline: renderState.currentOpaquePipeline,
+                alphaTestPipelines: renderState.alphaTestPipelines,
                 depthStencil: depthStencil,
                 sampler: samplerState,
                 texture: textureRepository.texture

@@ -18,7 +18,7 @@ vertex SkyOutput vertex_gothic_sky(uint id [[vertex_id]], constant float4x4& inv
     return out;
 }
 
-fragment float4 fragment_gothic_sky(SkyOutput in [[stage_in]], texture2d<float> panorama [[texture(0)]], texture2d<float> moonAtlas [[texture(7)]], sampler sampling [[sampler(0)]], constant FogParameters& fog [[buffer(6)]], constant MoonParameters& moon [[buffer(7)]], constant SceneLightingParameters& lighting [[buffer(9)]]) {
+fragment half4 fragment_gothic_sky(SkyOutput in [[stage_in]], texture2d<half> panorama [[texture(0)]], texture2d<half> moonAtlas [[texture(7)]], sampler sampling [[sampler(0)]], constant FogParameters& fog [[buffer(6)]], constant MoonParameters& moon [[buffer(7)]], constant SceneLightingParameters& lighting [[buffer(9)]]) {
     float3 direction = normalize(in.direction);
     float2 uv = gothicPanoramaUV(direction, moon);
     // Unwrap longitude derivatives so the atan2 branch cut does not select a coarse mip.
@@ -29,34 +29,71 @@ fragment float4 fragment_gothic_sky(SkyOutput in [[stage_in]], texture2d<float> 
     float2 size = float2(panorama.get_width(), panorama.get_height());
     float footprint = max(length(uvDX * size), length(uvDY * size));
     float mip = log2(max(footprint, 1.0));
-    float3 color = sampleCylindricalPanorama(panorama, direction, uv, mip, 2.0);
+    half3 color = sampleCylindricalPanorama(panorama, direction, uv, mip, 2.0);
     color = composeSceneMoon(color, moonAtlas, direction, 0.0, moon);
-    return float4(fogSkyColor(color, fog.cameraPosition.xyz, direction, fog, moon.direction.xyz, lighting), 1);
+    return half4(fogSkyColor(color, fog.cameraPosition.xyz, direction, fog, moon.direction.xyz, lighting), 1.0h);
 }
 
-inline float stoneHash21(float2 p) {
-    return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+kernel void generate_stone_noise(texture2d<half, access::write> noise [[texture(0)]],
+                                 uint2 id [[thread_position_in_grid]]) {
+    float2 p = float2(id) - float(noise.get_width()) * 0.5;
+    float value = fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453123);
+    noise.write(half4(half(value)), id);
 }
 
-inline float stoneValueNoise(float2 p) {
-    float2 i = floor(p);
+kernel void bake_environment_cubemap(texturecube<half, access::write> envCube [[texture(0)]],
+                                     texture2d<half> panorama [[texture(1)]],
+                                     texture2d<half> moonAtlas [[texture(2)]],
+                                     constant FogParameters& fog [[buffer(6)]],
+                                     constant MoonParameters& moon [[buffer(7)]],
+                                     constant SceneLightingParameters& lighting [[buffer(9)]],
+                                     uint3 id [[thread_position_in_grid]]) {
+    uint size = envCube.get_width();
+    if (id.x >= size || id.y >= size || id.z >= 6) return;
+    float invSize = 1.0 / float(size);
+    float u = (float(id.x) + 0.5) * invSize * 2.0 - 1.0;
+    float v = (float(id.y) + 0.5) * invSize * 2.0 - 1.0;
+    float3 dir;
+    switch (id.z) {
+        case 0: dir = float3( 1.0, -v, -u); break;
+        case 1: dir = float3(-1.0, -v,  u); break;
+        case 2: dir = float3( u,  1.0,  v); break;
+        case 3: dir = float3( u, -1.0, -v); break;
+        case 4: dir = float3( u, -v,  1.0); break;
+        default: dir = float3(-u, -v, -1.0); break;
+    }
+    dir = normalize(dir);
+    half3 color = sampleSceneEnvironment(panorama, moonAtlas, dir, 0.0, 8.0, float3(0.0), fog, moon, lighting);
+    envCube.write(half4(color, 1.0h), id.xy, id.z);
+}
+
+inline float stoneValueNoise(texture2d<half> noise, float2 p) {
+    constexpr sampler linear(coord::pixel, address::clamp_to_edge, filter::linear);
     float2 f = fract(p);
     float2 u = f * f * (3.0 - 2.0 * f);
-    float a = stoneHash21(i);
-    float b = stoneHash21(i + float2(1.0, 0.0));
-    float c = stoneHash21(i + float2(0.0, 1.0));
-    float d = stoneHash21(i + float2(1.0, 1.0));
-    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+    // Keep the original cubic weights and let bilinear filtering mix the four lattice values.
+    float2 pixel = floor(p) + u + (float(noise.get_width()) * 0.5 + 0.5);
+    return float(noise.sample(linear, pixel, level(0)).r);
 }
 
-inline float stoneFbm(float2 p) {
-    float value = stoneValueNoise(p) * 0.65;
-    value += stoneValueNoise(p * 2.13 + float2(17.3, 9.1)) * 0.35;
+inline float stoneFbm(texture2d<half> noise, float2 p) {
+    float value = stoneValueNoise(noise, p) * 0.65;
+    value += stoneValueNoise(noise, p * 2.13 + float2(17.3, 9.1)) * 0.35;
     return value;
 }
 
-inline float3 perturbStoneNormal(float3 n, float3 worldPos, float2 stoneUV, float3 baseSample,
-                                 texture2d<float> stone, sampler sampling, float strength) {
+inline float3 perturbStoneFloorNormal(float2 stoneUV, half3 baseSample,
+                                      texture2d<half> stone, sampler sampling, float strength) {
+    half3 luma = half3(0.299h, 0.587h, 0.114h);
+    half h0 = dot(baseSample, luma);
+    half hx = dot(stone.sample(sampling, stoneUV + float2(0.004, 0.0)).rgb, luma);
+    half hy = dot(stone.sample(sampling, stoneUV + float2(0.0, 0.004)).rgb, luma);
+    half2 grad = half2(h0 - hx, h0 - hy) * half(strength / 0.004);
+    return float3(normalize(half3(grad.x, 1.0h, grad.y)));
+}
+
+inline float3 perturbStoneNormal(float3 n, float3 worldPos, float2 stoneUV, half3 baseSample,
+                                 texture2d<half> stone, sampler sampling, float strength) {
     float3 posDX = dfdx(worldPos);
     float3 posDY = dfdy(worldPos);
     float2 uvDX = dfdx(stoneUV);
@@ -64,21 +101,22 @@ inline float3 perturbStoneNormal(float3 n, float3 worldPos, float2 stoneUV, floa
     float det = uvDX.x * uvDY.y - uvDX.y * uvDY.x;
     if (abs(det) <= 0.000001) return n;
 
-    float3 luma = float3(0.299, 0.587, 0.114);
-    float h0 = dot(baseSample, luma);
-    float hx = dot(stone.sample(sampling, stoneUV + float2(0.004, 0.0)).rgb, luma);
-    float hy = dot(stone.sample(sampling, stoneUV + float2(0.0, 0.004)).rgb, luma);
-    float2 grad = float2(h0 - hx, h0 - hy) * (strength / 0.004);
+    half3 luma = half3(0.299h, 0.587h, 0.114h);
+    half h0 = dot(baseSample, luma);
+    half hx = dot(stone.sample(sampling, stoneUV + float2(0.004, 0.0)).rgb, luma);
+    half hy = dot(stone.sample(sampling, stoneUV + float2(0.0, 0.004)).rgb, luma);
+    half2 grad = half2(h0 - hx, h0 - hy) * half(strength / 0.004);
 
     float3 tangent = (posDX * uvDY.y - posDY * uvDX.y) / det;
     float3 bitangent = (posDY * uvDX.x - posDX * uvDY.x) / det;
-    tangent -= n * dot(n, tangent);
-    if (length(tangent) <= 0.0001) return n;
-    tangent = normalize(tangent);
-    float handedness = dot(cross(n, tangent), bitangent) < 0.0 ? -1.0 : 1.0;
-    bitangent = cross(n, tangent) * handedness;
-    float3 bumped = n + (tangent * grad.x + bitangent * grad.y);
-    return length(bumped) > 0.0001 ? normalize(bumped) : n;
+    half3 nh = half3(n);
+    half3 th = half3(tangent) - nh * dot(nh, half3(tangent));
+    if (length(th) <= 0.0001h) return n;
+    th = normalize(th);
+    half handedness = dot(cross(nh, th), half3(bitangent)) < 0.0h ? -1.0h : 1.0h;
+    half3 bh = cross(nh, th) * handedness;
+    half3 bumped = nh + (th * grad.x + bh * grad.y);
+    return length(bumped) > 0.0001h ? float3(normalize(bumped)) : n;
 }
 
 struct StoneInput { float3 position [[attribute(0)]]; float3 normal [[attribute(1)]]; float3 tint [[attribute(2)]]; };
@@ -96,84 +134,117 @@ vertex StoneOutput vertex_stone(StoneInput in [[stage_in]], constant Uniforms& u
     return out;
 }
 
-fragment float4 fragment_stone(StoneOutput in [[stage_in]], texture2d<float> stone [[texture(0)]], sampler sampling [[sampler(0)]],
-    texture2d<float> sky [[texture(6)]],
-    texture2d<float> moonAtlas [[texture(7)]],
+fragment half4 fragment_stone_wall(StoneOutput in [[stage_in]], texture2d<half> stone [[texture(0)]], sampler sampling [[sampler(0)]],
+    texturecube<half> envCube [[texture(6)]],
+    depth2d<float> moonDepth [[texture(5)]], sampler moonComparison [[sampler(1)]],
+    constant float4x4& moonMatrix [[buffer(4)]], constant float& sceneTime [[buffer(5)]],
+    constant FogParameters& fog [[buffer(6)]], constant MoonParameters& moon [[buffer(7)]],
+    constant SceneLightingParameters& lighting [[buffer(9)]],
+    constant SceneEnvironmentParameters& env [[buffer(10)]]) {
+    if (in.tint.r > 1.0) {
+        half3 lanternColor = half3(in.tint * lanternFlicker(sceneTime, in.world.x, lighting));
+        return half4(applySceneFog(lanternColor, in.world, fog, moon.direction.xyz, lighting), 1.0h);
+    }
+
+    float3 n = normalize(in.normal);
+    float viewDist = length(in.viewDirection);
+    float3 view = in.viewDirection / max(viewDist, 0.0001);
+    float2 stoneUV = float2(in.world.x + in.world.z, in.world.y) * env.stoneScaleAndBlend.x;
+    half3 stoneSampleH = stone.sample(sampling, stoneUV).rgb;
+    bool isStoneMaterial = in.tint.r >= 0.0;
+
+    half3 albedo = stoneSampleH * half3(in.tint) * half(env.stoneExtraParams.z);
+    if (in.tint.r < 0) albedo = half3(-in.tint.r, in.tint.g, in.tint.b);
+
+    float3 flatNormal = n;
+    if (isStoneMaterial) {
+        // Damp vertical stone darkened slightly by night rain.
+        albedo *= half(env.stoneBumpAndDarken.w);
+        n = perturbStoneNormal(n, in.world, stoneUV, stoneSampleH, stone, sampling, env.stoneBumpAndDarken.z);
+    }
+
+    half stoneRoughness = half(isStoneMaterial ? env.stoneExtraParams.x : env.stoneExtraParams.y);
+    SurfaceMaterial stoneMaterial = {clamp(albedo, 0.0h, 1.0h), stoneRoughness, 0.0h, 0.04h};
+    half visibility = moonShadow(in.world, flatNormal, moon.direction.xyz, in.position.xy, moonMatrix, moonDepth, moonComparison, lighting);
+
+    half3 color = shadeSurfaceWithCoat(stoneMaterial, 0.0h, 1.0h,
+                                       in.world, n, n, view, true,
+                                       visibility, envCube, moon, lighting);
+    color = applySceneFogWithView(color, in.world.y, view, viewDist, fog, moon.direction.xyz, lighting);
+    return half4(color, 1.0h);
+}
+
+fragment half4 fragment_stone_floor(StoneOutput in [[stage_in]], texture2d<half> stone [[texture(0)]], sampler sampling [[sampler(0)]],
+    texture2d<half> noise [[texture(1)]],
+    texturecube<half> envCube [[texture(6)]],
     depth2d<float> moonDepth [[texture(5)]], depth2d<float> rainDepth [[texture(8)]], sampler moonComparison [[sampler(1)]],
     constant float4x4& moonMatrix [[buffer(4)]], constant float& sceneTime [[buffer(5)]],
     constant FogParameters& fog [[buffer(6)]], constant MoonParameters& moon [[buffer(7)]],
     constant float4x4& rainMatrix [[buffer(8)]], constant SceneLightingParameters& lighting [[buffer(9)]],
     constant SceneEnvironmentParameters& env [[buffer(10)]]) {
     float3 n = normalize(in.normal);
-    float3 view = normalize(in.viewDirection);
-    float2 uv = abs(n.y) > 0.5 ? in.world.xz : float2(in.world.x + in.world.z, in.world.y);
+    float viewDist = length(in.viewDirection);
+    float3 view = in.viewDirection / max(viewDist, 0.0001);
+    float2 uv = in.world.xz;
     float2 stoneUV = uv * env.stoneScaleAndBlend.x;
-    float3 stoneSample = stone.sample(sampling, stoneUV).rgb;
-    bool isStoneMaterial = in.tint.r >= 0.0 && in.tint.r <= 1.0;
-    bool isHorizontalStone = isStoneMaterial && n.y > 0.5;
+    half3 stoneSampleH = stone.sample(sampling, stoneUV).rgb;
+
     float pedMinY = env.pedestalGeometry.z - 0.015;
     float pedMaxY = env.pedestalGeometry.w + 0.03;
     float pedLimitRadius = env.pedestalGeometry.x + 0.02;
-    bool pedestal = in.world.y > pedMinY && in.world.y < pedMaxY
-        && length(in.world.xz) < pedLimitRadius && n.y > 0.5 && in.tint.b > 0.3;
+    bool pedestal = in.tint.b > 0.3 && in.world.y > pedMinY && in.world.y < pedMaxY
+        && dot(in.world.xz, in.world.xz) < pedLimitRadius * pedLimitRadius;
 
-    if (abs(n.y) > 0.5 && !pedestal && isStoneMaterial) {
+    if (!pedestal) {
         float2 macroUV = float2(uv.x * 0.8 - uv.y * 0.6, uv.x * 0.6 + uv.y * 0.8) * env.stoneScaleAndBlend.y;
-        float3 macroSample = stone.sample(sampling, macroUV).rgb;
-        float blend = stoneValueNoise(in.world.xz * env.stoneScaleAndBlend.z);
-        stoneSample = mix(stoneSample, macroSample, blend * env.stoneScaleAndBlend.w);
+        half3 macroSample = stone.sample(sampling, macroUV).rgb;
+        half blend = half(stoneValueNoise(noise, in.world.xz * env.stoneScaleAndBlend.z) * env.stoneScaleAndBlend.w);
+        stoneSampleH = mix(stoneSampleH, macroSample, blend);
     }
 
-    float3 albedo = stoneSample * in.tint * env.stoneExtraParams.z;
-    if (in.tint.r < 0) albedo = float3(-in.tint.r, in.tint.g, in.tint.b);
+    half3 albedo = stoneSampleH * half3(in.tint) * half(env.stoneExtraParams.z);
 
     float puddleNoise = pedestal
-        ? smoothstep(env.puddleNoiseAndFloor.y, env.puddleNoiseAndFloor.z, stoneFbm(in.world.xz * env.puddleNoiseAndFloor.x))
-        : smoothstep(env.floorPuddleAndCoatF0.x, env.floorPuddleAndCoatF0.y, stoneFbm(in.world.xz * env.puddleNoiseAndFloor.w + float2(3.1, 7.4)));
-    float wetness = isHorizontalStone
-        ? (pedestal ? mix(env.wetnessRanges.x, env.wetnessRanges.y, puddleNoise) : mix(env.wetnessRanges.z, env.wetnessRanges.w, puddleNoise))
-        : 0.0;
-    if (isHorizontalStone) {
-        albedo *= mix(env.stoneSurfaceParams.x, env.stoneSurfaceParams.y, wetness);
-    } else if (isStoneMaterial) {
-        // Damp vertical stone darkened slightly by night rain.
-        albedo *= env.stoneBumpAndDarken.w;
-    }
+        ? smoothstep(env.puddleNoiseAndFloor.y, env.puddleNoiseAndFloor.z, stoneFbm(noise, in.world.xz * env.puddleNoiseAndFloor.x))
+        : smoothstep(env.floorPuddleAndCoatF0.x, env.floorPuddleAndCoatF0.y, stoneFbm(noise, in.world.xz * env.puddleNoiseAndFloor.w + float2(3.1, 7.4)));
+    float wetness = pedestal
+        ? mix(env.wetnessRanges.x, env.wetnessRanges.y, puddleNoise)
+        : mix(env.wetnessRanges.z, env.wetnessRanges.w, puddleNoise);
+    albedo *= half(mix(env.stoneSurfaceParams.x, env.stoneSurfaceParams.y, wetness));
 
     float3 flatNormal = n;
-    if (isStoneMaterial) {
-        float bumpStrength = isHorizontalStone ? mix(env.stoneBumpAndDarken.x, env.stoneBumpAndDarken.y, wetness) : env.stoneBumpAndDarken.z;
-        n = perturbStoneNormal(n, in.world, stoneUV, stoneSample, stone, sampling, bumpStrength);
-    }
+    float bumpStrength = mix(env.stoneBumpAndDarken.x, env.stoneBumpAndDarken.y, wetness);
+    n = perturbStoneFloorNormal(stoneUV, stoneSampleH, stone, sampling, bumpStrength);
 
-    float stoneRoughness = isHorizontalStone
-        ? mix(env.stoneSurfaceParams.z, env.stoneSurfaceParams.w, wetness)
-        : (isStoneMaterial ? env.stoneExtraParams.x : env.stoneExtraParams.y);
-    SurfaceMaterial stoneMaterial = {clamp(albedo, 0.0, 1.0), stoneRoughness, 0.0, 0.04};
-    float visibility = moonShadow(in.world, flatNormal, moon.direction.xyz, in.position.xy, moonMatrix, moonDepth, moonComparison, lighting);
-    float3 color = shadeSurface(stoneMaterial, in.world, n, view, visibility, sceneTime, sky, moonAtlas, fog, moon, lighting);
-    if (isHorizontalStone) {
-        float viewDistance = length(in.viewDirection);
+    half stoneRoughness = half(mix(env.stoneSurfaceParams.z, env.stoneSurfaceParams.w, wetness));
+    SurfaceMaterial stoneMaterial = {clamp(albedo, 0.0h, 1.0h), stoneRoughness, 0.0h, 0.04h};
+    half visibility = moonShadow(in.world, flatNormal, moon.direction.xyz, in.position.xy, moonMatrix, moonDepth, moonComparison, lighting);
+
+    float3 waterNormal = n;
+    float distFade = 1.0 - smoothstep(env.coatRoughAndRippleFade.z, env.coatRoughAndRippleFade.w, viewDist);
+    float maxRippleFade = distFade * mix(0.45, 1.0, wetness) * env.stoneExtraParams.w;
+    if (maxRippleFade > 0.005) {
         float skyExposure = rainSkyVisibility(in.world, flatNormal, rainMatrix, rainDepth, moonComparison);
-        float rippleFade = (1.0 - smoothstep(env.coatRoughAndRippleFade.z, env.coatRoughAndRippleFade.w, viewDistance))
-            * mix(0.45, 1.0, wetness) * skyExposure * env.stoneExtraParams.w;
-        float3 waterNormal = rainRipplesNormal(
-            mix(n, flatNormal, smoothstep(0.3, 0.8, wetness)),
-            in.world.xz,
-            sceneTime,
-            rippleFade,
-            env.modelRainScales.z,
-            env.modelRainScales.w
-        );
-        // Rain-wet puddles reflect moon and warm lantern highlights with live drop ripples.
-        float coatF0 = mix(env.floorPuddleAndCoatF0.z, env.floorPuddleAndCoatF0.w, wetness);
-        float coatRoughness = mix(env.coatRoughAndRippleFade.x, env.coatRoughAndRippleFade.y, wetness);
-        SurfaceMaterial waterCoat = {float3(0), coatRoughness, 0.0, coatF0};
-        float3 coatFresnel = surfaceFresnel(float3(coatF0), max(dot(waterNormal, view), 0.0));
-        color *= 1.0 - coatFresnel;
-        color += shadeSurface(waterCoat, in.world, waterNormal, view, visibility, sceneTime, sky, moonAtlas, fog, moon, lighting);
+        float rippleFade = maxRippleFade * skyExposure;
+        if (rippleFade > 0.005) {
+            waterNormal = rainRipplesNormal(
+                mix(n, flatNormal, smoothstep(0.3, 0.8, wetness)),
+                in.world.xz,
+                sceneTime,
+                distFade,
+                rippleFade,
+                env.modelRainScales.z,
+                env.modelRainScales.w
+            );
+        }
     }
-    if (in.tint.r > 1) color = in.tint * lanternFlicker(sceneTime, in.world.x, lighting);
-    color = applySceneFog(color, in.world, fog, moon.direction.xyz, lighting);
-    return float4(color,1);
+    // Rain-wet puddles reflect moon and warm lantern highlights with live drop ripples.
+    half coatF0 = half(mix(env.floorPuddleAndCoatF0.z, env.floorPuddleAndCoatF0.w, wetness));
+    half coatRoughness = half(mix(env.coatRoughAndRippleFade.x, env.coatRoughAndRippleFade.y, wetness));
+
+    half3 color = shadeSurfaceWithCoat(stoneMaterial, coatF0, coatRoughness,
+                                       in.world, n, waterNormal, view, false,
+                                       visibility, envCube, moon, lighting);
+    color = applySceneFogWithView(color, in.world.y, view, viewDist, fog, moon.direction.xyz, lighting);
+    return half4(color, 1.0h);
 }

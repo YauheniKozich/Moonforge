@@ -15,13 +15,15 @@ final class LRUCache<Key: Hashable, Value> {
     private final class Node {
         let key: Key
         var value: Value
+        var cost: Int
         // Узлы удерживаются словарём и связью next; слабая prev исключает цикл удержания.
         weak var prev: Node?
         var next: Node?
 
-        init(key: Key, value: Value) {
+        init(key: Key, value: Value, cost: Int) {
             self.key = key
             self.value = value
+            self.cost = cost
         }
     }
 
@@ -29,19 +31,30 @@ final class LRUCache<Key: Hashable, Value> {
         var storage: [Key: Node] = [:]
         var head: Node?
         var tail: Node?
+        var totalCost: Int = 0
     }
 
     private let _capacity: Int
+    private let _maxTotalCost: Int?
     var capacity: Int { _capacity }
+    var maxTotalCost: Int? { _maxTotalCost }
     private let lock = OSAllocatedUnfairLock<State>(uncheckedState: State())
 
-    init(capacity: Int) {
+    init(capacity: Int, maxTotalCost: Int? = nil) {
         precondition(capacity > 0, "LRUCache capacity must be greater than 0")
+        if let maxTotalCost {
+            precondition(maxTotalCost > 0, "LRUCache maxTotalCost must be greater than 0")
+        }
         self._capacity = capacity
+        self._maxTotalCost = maxTotalCost
     }
 
     var count: Int {
         lock.withLockUnchecked { $0.storage.count }
+    }
+
+    var totalCost: Int {
+        lock.withLockUnchecked { $0.totalCost }
     }
 
     var isEmpty: Bool {
@@ -56,29 +69,39 @@ final class LRUCache<Key: Hashable, Value> {
         }
     }
 
-    func setValue(_ value: Value, forKey key: Key) {
-        _ = setValueReportingEviction(value, forKey: key)
+    func setValue(_ value: Value, forKey key: Key, cost: Int = 0) {
+        _ = setValueReportingEvictions(value, forKey: key, cost: cost)
     }
 
-    /// Reports an actual capacity eviction within the same locked insertion.
-    func setValueReportingEviction(_ value: Value, forKey key: Key) -> Bool {
-        lock.withLockUnchecked { state in
+    /// Inserts or updates a value and reports how many entries were evicted to stay within limits.
+    func setValueReportingEvictions(_ value: Value, forKey key: Key, cost: Int = 0) -> Int {
+        let sanitizedCost = max(0, cost)
+        return lock.withLockUnchecked { state in
             if let node = state.storage[key] {
                 node.value = value
+                state.totalCost += sanitizedCost - node.cost
+                node.cost = sanitizedCost
                 moveToHead(node, state: &state)
-                return false
+            } else {
+                let node = Node(key: key, value: value, cost: sanitizedCost)
+                state.storage[key] = node
+                state.totalCost += sanitizedCost
+                insertAtHead(node, state: &state)
             }
 
-            let node = Node(key: key, value: value)
-            state.storage[key] = node
-            insertAtHead(node, state: &state)
-
-            if state.storage.count > capacity {
+            var evicted = 0
+            while state.tail != nil,
+                  state.storage.count > capacity || exceedsCostLimit(state.totalCost) {
                 removeTail(state: &state)
-                return true
+                evicted += 1
             }
-            return false
+            return evicted
         }
+    }
+
+    private func exceedsCostLimit(_ totalCost: Int) -> Bool {
+        guard let maxTotalCost else { return false }
+        return totalCost > maxTotalCost
     }
 
     func removeValue(forKey key: Key) {
@@ -124,6 +147,7 @@ final class LRUCache<Key: Hashable, Value> {
         }
 
         state.storage[key] = nil
+        state.totalCost -= node.cost
     }
 
     func removeAll() {
@@ -131,6 +155,7 @@ final class LRUCache<Key: Hashable, Value> {
             state.storage.removeAll()
             state.head = nil
             state.tail = nil
+            state.totalCost = 0
         }
     }
 
@@ -167,6 +192,7 @@ final class LRUCache<Key: Hashable, Value> {
     private func removeTail(state: inout State) {
         guard let tail = state.tail else { return }
         state.storage[tail.key] = nil
+        state.totalCost -= tail.cost
         let prev = tail.prev
         prev?.next = nil
         state.tail = prev

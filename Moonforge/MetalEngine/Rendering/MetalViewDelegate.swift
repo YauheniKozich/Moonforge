@@ -34,12 +34,7 @@ final class MetalViewDelegate: NSObject {
 
     func draw(in view: MTKView) {
         renderer?.updateRenderSnapshot(for: view)
-
-        let drawable = view.currentDrawable
-        let descriptor = view.currentRenderPassDescriptor
-
-        guard let drawable, let descriptor else { return }
-        renderer?.draw(drawable: drawable, renderPassDescriptor: descriptor)
+        renderer?.draw(in: view)
     }
 }
 

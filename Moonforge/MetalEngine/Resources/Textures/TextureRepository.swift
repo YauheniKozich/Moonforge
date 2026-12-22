@@ -98,10 +98,11 @@ final class TextureRepository: Sendable {
         textureName: String = MetalConfiguration.Resources.textureName,
         textureExtension: String = MetalConfiguration.Resources.textureExtension,
         cacheCapacity: Int = 10,
+        cacheByteLimit: Int = MetalConfiguration.Performance.textureCacheByteLimit,
         bundle: Bundle = .main
     ) {
         let loader = TextureLoader(device: device)
-        let cache = AnyTextureCache(TextureCache(capacity: cacheCapacity))
+        let cache = AnyTextureCache(TextureCache(capacity: cacheCapacity, maxTotalCostBytes: cacheByteLimit))
         let factory = MTLTextureFactory(device: device)
         self.init(
             loader: loader,

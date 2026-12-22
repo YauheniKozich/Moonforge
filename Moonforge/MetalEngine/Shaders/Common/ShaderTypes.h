@@ -40,8 +40,10 @@ typedef struct {
 
 typedef struct {
     vector_float4 panoramaMapping; // xy: offset, z: cylindrical vertical scale, w: moon intensity
-    vector_float4 direction;       // xyz: direction to moon, w: angular radius
+    vector_float4 direction;       // xyz: unit direction to moon, w: angular radius
     vector_float4 textureRegion;   // xy: original disk center, zw: texture radii
+    vector_float4 rightAndTanRadius; // xyz: disk right, w: tangent of angular radius
+    vector_float4 up;                // xyz: disk up, w: unused
 } MoonParameters;
 
 // MARK: - Scene Tuning Parameters
@@ -56,6 +58,7 @@ typedef struct {
     vector_float4 lanternPositionAndAttenuation;// x: Y, y: Z, z: attenuation factor, w: flicker base
     vector_float4 lanternColor;                 // xyz: warm lantern color, w: unused
     vector_float4 lanternFlicker;               // x: speed1, y: amp1, z: speed2, w: amp2
+    vector_float4 lanternIntensities;           // per-frame flicker in lanternPositionsX order
     vector_float4 fogHaloColorAndWideIntensity; // xyz: fog moon-halo color, w: wide halo intensity
     vector_float4 fogHaloParams;                // x: wide power, y: tight power, z: tight intensity, w: unused
     vector_float4 shadowFilterAndBias;          // x: filter texels, y: normalBiasBase, z: normalBiasSlope, w: compareBiasMin

@@ -8,34 +8,42 @@ final class FrameRenderer: Sendable {
     let bloomLock = OSAllocatedUnfairLock<BloomPostProcessor?>(initialState: nil)
     let environmentLock = OSAllocatedUnfairLock<(any SceneEnvironmentRendering)?>(initialState: nil)
 
+    typealias PresentationTarget = (drawable: MTLDrawable, texture: MTLTexture)
+
     func submit(
-        drawable: MTLDrawable,
-        renderPassDescriptor: MTLRenderPassDescriptor,
+        size: CGSize,
+        clearColor: MTLClearColor,
         commandQueue: MTLCommandQueue,
-        transparentDepthStencil: MTLDepthStencilState?
+        transparentDepthStencil: MTLDepthStencilState?,
+        acquireTarget: () -> PresentationTarget?
     ) -> Bool {
         // Scene shaders require the environment textures and comparison sampler.
         guard let environment = environmentLock.withLock({ $0 }),
               let snapshot = snapshotLock.withLock({ $0 }) else { return false }
 
+        let scale = MetalConfiguration.Scene.renderScale
+        let scaledSize = CGSize(
+            width: max(1, (size.width * scale).rounded()),
+            height: max(1, (size.height * scale).rounded())
+        )
         // Retain this frame's processor even if screen teardown clears the cache.
         let bloomContext = bloomLock.withLock { processor -> (BloomPostProcessor, BloomPostProcessor.Frame)? in
-            guard let processor, let frame = processor.frame(for: renderPassDescriptor) else { return nil }
+            guard let processor, let frame = processor.frame(for: scaledSize, outputSize: size) else { return nil }
             return (processor, frame)
         }
-        guard let bloomContext else { return false }
+        guard let (processor, frame) = bloomContext else { return false }
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return false }
+        // Submit encoded shadow updates even if the drawable becomes unavailable.
+        defer { cmdBuffer.commit() }
         environment.encodeShadows(using: cmdBuffer, snapshot: snapshot)
-        let scenePass = bloomContext.0.scenePass(frame: bloomContext.1, original: renderPassDescriptor)
-        guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
-            cmdBuffer.commit()
-            return false
-        }
+        let scenePass = processor.scenePass(frame: frame, clearColor: clearColor)
+        guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: scenePass) else { return false }
 
         let sceneTime = Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1024))
         encoder.label = "RenderEncoder"
         encoder.pushDebugGroup("Draw")
+        GeometryDrawEncoder.drawDepth(snapshot: snapshot, to: encoder)
         environment.encodeSharedParameters(to: encoder, viewMatrix: snapshot.uniforms.viewMatrix, time: sceneTime)
         environment.drawBackground(using: encoder, uniforms: snapshot.uniforms)
         encoder.setRenderPipelineState(snapshot.pipeline)
@@ -56,15 +64,20 @@ final class FrameRenderer: Sendable {
         GeometryDrawEncoder.draw(
             snapshot: snapshot,
             to: encoder,
+            materialFallback: environment.materialFallback,
             transparentDepthStencil: transparentDepthStencil
         )
 
         environment.drawOverlays(using: encoder, uniforms: snapshot.uniforms, time: sceneTime)
         encoder.popDebugGroup()
         encoder.endEncoding()
-        bloomContext.0.encode(frame: bloomContext.1, original: renderPassDescriptor, commandBuffer: cmdBuffer)
-        cmdBuffer.present(drawable)
-        cmdBuffer.commit()
+
+        // The drawable is needed only for the final full-screen pass.
+        guard processor.encodePyramid(frame: frame, commandBuffer: cmdBuffer),
+              let target = acquireTarget(),
+              processor.encodeComposite(frame: frame, target: target.texture, commandBuffer: cmdBuffer)
+        else { return false }
+        cmdBuffer.present(target.drawable)
         return true
     }
 }

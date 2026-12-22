@@ -24,6 +24,8 @@ import simd
 struct SnapshotBuilder {
     struct Resources {
         let pipeline: MTLRenderPipelineState
+        let opaquePipeline: MTLRenderPipelineState?
+        var alphaTestPipelines: AlphaTestPipelines?
         let depthStencil: MTLDepthStencilState
         let sampler: MTLSamplerState?
         let texture: MTLTexture?
@@ -32,6 +34,7 @@ struct SnapshotBuilder {
     /// Build a complete render snapshot from current state.
     static func build(
         geometry: GeometrySource,
+        geometryID: UUID = UUID(),
         resources: Resources,
         rotation: SIMD3<Float>,
         cameraState: CameraState,
@@ -83,9 +86,12 @@ struct SnapshotBuilder {
         let legacyPrimitiveType = geometry.primitiveType
 
         return RenderSnapshot(
+            shadowKey: .init(geometryID: geometryID, rotation: rotation, texturesEnabled: modelTextureEnabled),
             rotation: rotation,
             uniforms: uniforms,
             pipeline: resources.pipeline,
+            opaquePipeline: resources.opaquePipeline,
+            alphaTestPipelines: modelTextureEnabled ? resources.alphaTestPipelines : nil,
             depthStencil: resources.depthStencil,
             vertexBuffer: geometry.vertexBuffer,
             vertexBufferOffset: geometry.vertexBufferOffset,
@@ -143,6 +149,7 @@ struct SnapshotBuilder {
                 metallicTexture: modelTextureEnabled ? submesh.metallicTexture : nil,
                 emissiveTexture: modelTextureEnabled ? submesh.emissiveTexture : nil,
                 useBaseColorTexture: submesh.useBaseColorTexture && modelTextureEnabled,
+                isBaseColorTextureOpaque: submesh.isBaseColorTextureOpaque,
                 baseColor: submesh.baseColor,
                 emissiveColor: submesh.emissiveColor,
                 roughness: submesh.roughness,

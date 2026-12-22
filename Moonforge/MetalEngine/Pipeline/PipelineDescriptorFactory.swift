@@ -44,6 +44,11 @@ struct PipelineDescriptorFactory {
         descriptor.depthAttachmentPixelFormat = depthStencilPixelFormat
         descriptor.rasterSampleCount = sampleCount
         
+        // The coverage pass shares the scene attachments but only updates depth.
+        if fragmentFunction.name == MetalConfiguration.Shaders.modelDepthFragment {
+            descriptor.colorAttachments[0].writeMask = []
+        }
+
         // Standard configuration
         descriptor.colorAttachments[0].isBlendingEnabled = isBlendingEnabled
         descriptor.colorAttachments[0].rgbBlendOperation = .add

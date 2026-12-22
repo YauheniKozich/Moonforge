@@ -48,13 +48,35 @@ final class ModelIOGeometryCache {
     }
 
     private var pending: [CacheKey: Pending] = [:]
-    private let cache = LRUCache<CacheKey, ModelIOGeometry>(capacity: 5)
+    private let cache: LRUCache<CacheKey, ModelIOGeometry>
     private let device: MTLDevice
     private let logger: MetalLogger?
 
-    init(device: MTLDevice, logger: MetalLogger? = nil) {
+    init(
+        device: MTLDevice,
+        capacity: Int = MetalConfiguration.Performance.geometryCacheLimit,
+        maxTotalCostBytes: Int = MetalConfiguration.Performance.geometryCacheByteLimit,
+        logger: MetalLogger? = nil
+    ) {
         self.device = device
+        self.cache = LRUCache(capacity: capacity, maxTotalCost: maxTotalCostBytes)
         self.logger = logger
+    }
+
+    var count: Int {
+        cache.count
+    }
+
+    var isEmpty: Bool {
+        cache.isEmpty
+    }
+
+    var totalCostBytes: Int {
+        cache.totalCost
+    }
+
+    var maxTotalCostBytes: Int? {
+        cache.maxTotalCost
     }
     
     /// Получить геометрию из кэша или загрузить из файла
@@ -94,8 +116,8 @@ final class ModelIOGeometryCache {
             logger: logger
         )
         
-        // Кэшируем результат
-        cache.setValue(geometry, forKey: cacheKey)
+        // Кэшируем результат с учётом фактического размера GPU-ресурсов
+        cache.setValue(geometry, forKey: cacheKey, cost: geometry.estimatedByteSize)
         
         return geometry
     }
@@ -135,7 +157,7 @@ final class ModelIOGeometryCache {
         guard pending[key]?.task == task else { throw CancellationError() }
         let prepared = try result.get()
         if let cached = cache.value(forKey: key) { return cached }
-        cache.setValue(prepared.geometry, forKey: key)
+        cache.setValue(prepared.geometry, forKey: key, cost: prepared.geometry.estimatedByteSize)
         logger?.log(prepared.geometry.preparationSummary, level: .debug)
         return prepared.geometry
     }

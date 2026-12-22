@@ -1,7 +1,6 @@
 #include <metal_stdlib>
 #include "../Common/ShaderTypes.h"
 #include "../Common/SceneFog.h"
-#include "../Common/SceneLighting.h"
 #include "../Common/SceneRain.h"
 using namespace metal;
 
@@ -37,7 +36,6 @@ inline float rainSurfaceHeight(float2 xz, constant RainParameters& rain) {
 
 inline float3 rainLanternContribution(
     float3 world,
-    float time,
     constant SceneLightingParameters& lighting,
     constant RainParameters& rain
 ) {
@@ -55,7 +53,7 @@ inline float3 rainLanternContribution(
         float distance = length(delta);
         light += rain.lanternScatterAndFalloff.rgb
             * exp(-distance * rain.lanternScatterAndFalloff.w)
-            * lanternFlicker(time, xs[lamp], lighting);
+            * lighting.lanternIntensities[lamp];
     }
     return light;
 }
@@ -190,7 +188,6 @@ vertex RainOutput vertex_rain(
 fragment float4 fragment_rain(
     RainOutput in [[stage_in]],
     constant float4x4& moonMatrix [[buffer(4)]],
-    constant float& sceneTime [[buffer(5)]],
     constant FogParameters& fog [[buffer(6)]],
     constant MoonParameters& moon [[buffer(7)]],
     constant SceneLightingParameters& lighting [[buffer(9)]],
@@ -215,7 +212,7 @@ fragment float4 fragment_rain(
 
     float3 ambientSky = rain.ambientSkyColor.rgb;
     float3 moonGlint = rain.moonGlintColor.rgb * (0.28 + 1.20 * moonForward) * moonVis * in.specular;
-    float3 lanternGlow = rainLanternContribution(in.worldPosition, sceneTime, lighting, rain);
+    float3 lanternGlow = rainLanternContribution(in.worldPosition, lighting, rain);
     float3 litColor = ambientSky + moonGlint + lanternGlow;
 
     float transmittance = fogTransmittance(fog.cameraPosition.xyz, in.worldPosition, fog);
@@ -301,7 +298,6 @@ vertex RainSplashOutput vertex_rain_splash(
 fragment float4 fragment_rain_splash(
     RainSplashOutput in [[stage_in]],
     constant float4x4& moonMatrix [[buffer(4)]],
-    constant float& sceneTime [[buffer(5)]],
     constant FogParameters& fog [[buffer(6)]],
     constant MoonParameters& moon [[buffer(7)]],
     constant SceneLightingParameters& lighting [[buffer(9)]],
@@ -336,7 +332,7 @@ fragment float4 fragment_rain_splash(
     float moonVis = rainMoonDirectVisibility(in.worldPosition, moonMatrix, moonDepth, moonComparison);
     float3 splashColor = rain.splashAmbientColor.rgb
         + rain.splashMoonColor.rgb * moonVis
-        + rainLanternContribution(in.worldPosition, sceneTime, lighting, rain);
+        + rainLanternContribution(in.worldPosition, lighting, rain);
     float transmittance = fogTransmittance(fog.cameraPosition.xyz, in.worldPosition, fog);
     float3 premultiplied = splashColor * (alpha * transmittance);
     return float4(premultiplied, alpha * transmittance);

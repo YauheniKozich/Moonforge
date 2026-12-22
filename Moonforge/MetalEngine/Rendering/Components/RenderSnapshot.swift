@@ -24,6 +24,7 @@ struct SubmeshSnapshot {
     let metallicTexture: MTLTexture?
     let emissiveTexture: MTLTexture?
     let useBaseColorTexture: Bool
+    let isBaseColorTextureOpaque: Bool
     let baseColor: SIMD4<Float>
     let emissiveColor: SIMD3<Float>
     let roughness: Float
@@ -41,15 +42,29 @@ struct ShadowVertexLayout: Hashable, Sendable {
     let stepFunction: MTLVertexStepFunction
 }
 
+struct AlphaTestPipelines {
+    let depth: MTLRenderPipelineState
+    let color: MTLRenderPipelineState
+}
+
 // MARK: - RenderSnapshot
 
 /// Value type — безопасно копируется из Main thread в Metal thread.
 /// @unchecked Sendable: MTL-ресурсы потокобезопасны для чтения,
 /// но Swift Concurrency об этом не знает.
 struct RenderSnapshot: @unchecked Sendable {
+    struct ShadowKey: Equatable, Sendable {
+        let geometryID: UUID
+        let rotation: SIMD3<Float>
+        let texturesEnabled: Bool
+    }
+
+    let shadowKey: ShadowKey
     let rotation: SIMD3<Float>
     let uniforms: Uniforms
     let pipeline: MTLRenderPipelineState
+    let opaquePipeline: MTLRenderPipelineState?
+    let alphaTestPipelines: AlphaTestPipelines?
     let depthStencil: MTLDepthStencilState
     let vertexBuffer: MTLBuffer
     let vertexBufferOffset: Int

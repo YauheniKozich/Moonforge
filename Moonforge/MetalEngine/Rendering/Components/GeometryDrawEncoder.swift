@@ -12,8 +12,13 @@ enum SubmeshColorPass: Equatable {
     case both
     case neither
 
-    static func classify(alpha: Float, hasActiveBaseColorTexture: Bool) -> Self {
-        guard !hasActiveBaseColorTexture, alpha.isFinite else { return .both }
+    static func classify(
+        alpha: Float,
+        hasActiveBaseColorTexture: Bool,
+        isBaseColorTextureOpaque: Bool = false
+    ) -> Self {
+        guard alpha.isFinite else { return .both }
+        if hasActiveBaseColorTexture && !isBaseColorTextureOpaque { return .both }
         if alpha >= 1 { return .opaqueOnly }
         if alpha >= 0.01 { return .transparentOnly }
         return .neither
@@ -55,43 +60,79 @@ enum TransparentSubmeshSorter {
 }
 
 enum GeometryDrawEncoder {
+    static func drawDepth(snapshot: RenderSnapshot, to encoder: MTLRenderCommandEncoder) {
+        guard let pipeline = snapshot.alphaTestPipelines?.depth, let sampler = snapshot.sampler else { return }
+        encoder.setRenderPipelineState(pipeline)
+        encoder.setDepthStencilState(snapshot.depthStencil)
+        encoder.setFragmentSamplerState(sampler, index: 0)
+        var uniforms = snapshot.uniforms
+        encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: BufferIndex.uniforms)
+
+        // Bias only the preliminary depth away from the camera. The original .less
+        // test then resolves coplanar surfaces in draw order and writes unbiased depth.
+        encoder.setDepthBias(2, slopeScale: 0, clamp: 0)
+        for submesh in snapshot.submeshes where submesh.primitiveType == .triangle
+            && submesh.useBaseColorTexture && !submesh.isBaseColorTextureOpaque
+            && submesh.baseColorTexture != nil {
+            drawSubmesh(submesh, alphaPass: 1, materialFallback: nil, to: encoder)
+        }
+        encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
+    }
+
     static func draw(
         snapshot: RenderSnapshot,
         to encoder: MTLRenderCommandEncoder,
+        materialFallback: MTLTexture,
         transparentDepthStencil: MTLDepthStencilState?
     ) {
         if !snapshot.submeshes.isEmpty {
-            drawSubmeshes(
-                to: encoder,
-                submeshes: snapshot.submeshes,
-                uniforms: snapshot.uniforms,
-                transparentDepthStencil: transparentDepthStencil
-            )
+            drawSubmeshes(snapshot, to: encoder, materialFallback: materialFallback,
+                          transparentDepthStencil: transparentDepthStencil)
         } else {
             drawProceduralGeometry(to: encoder, snapshot: snapshot)
         }
     }
 
     private static func drawSubmeshes(
+        _ snapshot: RenderSnapshot,
         to encoder: MTLRenderCommandEncoder,
-        submeshes: [SubmeshSnapshot],
-        uniforms: Uniforms,
+        materialFallback: MTLTexture,
         transparentDepthStencil: MTLDepthStencilState?
     ) {
+        let submeshes = snapshot.submeshes
+        // The alpha test admits only fully opaque texels. Keep blending for the sorted pass.
+        let maskedPipeline = snapshot.alphaTestPipelines?.color ?? snapshot.pipeline
+        encoder.setRenderPipelineState(maskedPipeline)
+        var usingOpaquePipeline = false
         for submesh in submeshes {
             let hasActiveBaseColorTexture = submesh.useBaseColorTexture
                 && (submesh.baseColorTexture?.width ?? 0) > 0
             let colorPass = SubmeshColorPass.classify(
                 alpha: submesh.baseColor.w,
-                hasActiveBaseColorTexture: hasActiveBaseColorTexture
+                hasActiveBaseColorTexture: hasActiveBaseColorTexture,
+                isBaseColorTextureOpaque: submesh.isBaseColorTextureOpaque
             )
             if colorPass.drawsOpaque {
-                drawSubmesh(submesh, alphaPass: 1, to: encoder)
+                if colorPass == .opaqueOnly, let opaquePipeline = snapshot.opaquePipeline {
+                    if !usingOpaquePipeline {
+                        encoder.setRenderPipelineState(opaquePipeline)
+                        encoder.setCullMode(.back)
+                        usingOpaquePipeline = true
+                    }
+                } else if usingOpaquePipeline {
+                    encoder.setRenderPipelineState(maskedPipeline)
+                    encoder.setCullMode(.none)
+                    usingOpaquePipeline = false
+                }
+                drawSubmesh(submesh, alphaPass: 1, materialFallback: materialFallback, to: encoder)
             }
         }
 
-        encoder.setDepthStencilState(transparentDepthStencil)
-        let modelView = uniforms.viewMatrix * uniforms.modelMatrix
+        encoder.setRenderPipelineState(snapshot.pipeline)
+        if usingOpaquePipeline {
+            encoder.setCullMode(.none)
+        }
+        let modelView = snapshot.uniforms.viewMatrix * snapshot.uniforms.modelMatrix
         let transparentSubmeshes = TransparentSubmeshSorter.sortedKeys(
             for: submeshes,
             shouldInclude: { submesh in
@@ -99,19 +140,27 @@ enum GeometryDrawEncoder {
                     && (submesh.baseColorTexture?.width ?? 0) > 0
                 return SubmeshColorPass.classify(
                     alpha: submesh.baseColor.w,
-                    hasActiveBaseColorTexture: hasActiveBaseColorTexture
+                    hasActiveBaseColorTexture: hasActiveBaseColorTexture,
+                    isBaseColorTextureOpaque: submesh.isBaseColorTextureOpaque
                 ).drawsTransparent
             },
             depth: { submesh in
                 (modelView * SIMD4<Float>(submesh.sortCenter, 1)).z
             }
         )
+        guard !transparentSubmeshes.isEmpty else { return }
+        encoder.setDepthStencilState(transparentDepthStencil)
         for entry in transparentSubmeshes {
-            drawSubmesh(submeshes[entry.index], alphaPass: 2, to: encoder)
+            drawSubmesh(submeshes[entry.index], alphaPass: 2, materialFallback: materialFallback, to: encoder)
         }
     }
 
-    private static func drawSubmesh(_ submesh: SubmeshSnapshot, alphaPass: UInt32, to encoder: MTLRenderCommandEncoder) {
+    private static func drawSubmesh(
+        _ submesh: SubmeshSnapshot,
+        alphaPass: UInt32,
+        materialFallback: MTLTexture?,
+        to encoder: MTLRenderCommandEncoder
+    ) {
         encoder.setVertexBuffer(
             submesh.vertexBuffer,
             offset: submesh.vertexBufferOffset,
@@ -138,11 +187,14 @@ enum GeometryDrawEncoder {
             length: MemoryLayout<ModelParams>.stride,
             index: BufferIndex.modelParams
         )
-        encoder.setFragmentTexture(submesh.baseColorTexture, index: 0)
-        encoder.setFragmentTexture(submesh.normalTexture, index: 1)
-        encoder.setFragmentTexture(submesh.roughnessTexture, index: 2)
-        encoder.setFragmentTexture(submesh.metallicTexture, index: 3)
-        encoder.setFragmentTexture(submesh.emissiveTexture, index: 4)
+        // Depth only declares base color. Color shaders declare all maps even when their flags are off.
+        encoder.setFragmentTexture(submesh.baseColorTexture ?? materialFallback, index: 0)
+        if let materialFallback {
+            encoder.setFragmentTexture(submesh.normalTexture ?? materialFallback, index: 1)
+            encoder.setFragmentTexture(submesh.roughnessTexture ?? materialFallback, index: 2)
+            encoder.setFragmentTexture(submesh.metallicTexture ?? materialFallback, index: 3)
+            encoder.setFragmentTexture(submesh.emissiveTexture ?? materialFallback, index: 4)
+        }
         encoder.drawIndexedPrimitives(
             type: submesh.primitiveType,
             indexCount: submesh.indexCount,

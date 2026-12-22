@@ -4,7 +4,7 @@ import simd
 
 /// Sendable invariant: buffers and textures are private, fully populated during init,
 /// and never mutated by the CPU afterward. The shadow texture is written then read
-/// on the renderer's single command queue, with one ordered pass per frame. Pipeline
+/// on the renderer's single command queue, when the snapshot changes. Pipeline
 /// and sampler states are immutable; publication/removal is protected by the renderer lock.
 final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     private struct ShadowPipelineKey: Hashable {
@@ -15,14 +15,20 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     private let device: MTLDevice
     private let vertices: MTLBuffer
     private let vertexCount: Int
-    private let stonePipeline: MTLRenderPipelineState
+    private let wallVertexCount: Int
+    private let floorVertexCount: Int
+    private let stoneWallPipeline: MTLRenderPipelineState
+    private let stoneFloorPipeline: MTLRenderPipelineState
     private let skyPipeline: MTLRenderPipelineState
     private let fireflyPipeline: MTLRenderPipelineState
     private let stoneDepth: MTLDepthStencilState
     private let skyDepth: MTLDepthStencilState
     private let panorama: MTLTexture
     private let moonAtlas: MTLTexture
+    private let environmentCubemap: MTLTexture
     private let stoneTexture: MTLTexture
+    let materialFallback: MTLTexture
+    private let stoneNoise: MTLTexture
     private let sampler: MTLSamplerState
     private let shadowTexture: MTLTexture
     private let shadowSampler: MTLSamplerState
@@ -31,17 +37,19 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     private let shadowModelVertexFunction: MTLFunction
     private let shadowModelFragmentFunction: MTLFunction
     private let shadowPipelinesLock = OSAllocatedUnfairLock(initialState: [ShadowPipelineKey: MTLRenderPipelineState]())
+    private let shadowCache = OSAllocatedUnfairLock<RenderSnapshot.ShadowKey?>(initialState: nil)
     private let lightMatrix: simd_float4x4
     private let rainSystem: RainSystem
 
     @concurrent
     static func prepare(
-        device: MTLDevice,
+        commandQueue: MTLCommandQueue,
         library: MTLLibrary,
         depthStencilPixelFormat: MTLPixelFormat,
         sampleCount: Int
     ) async throws -> sending GothicEnvironment {
         try Task.checkCancellation()
+        let device = commandQueue.device
         let envConfig = MetalConfiguration.Environment.self
         guard let panoramaURL = Bundle.main.url(forResource: envConfig.panoramaTextureName, withExtension: envConfig.textureExtension) else {
             throw MetalError.modelLoadingFailed("\(envConfig.panoramaTextureName).\(envConfig.textureExtension) is missing")
@@ -57,6 +65,13 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         async let moonTexture = loadEnvironmentTexture(device: device, url: moonURL)
         async let stoneTexture = loadEnvironmentTexture(device: device, url: stoneURL)
 
+        let stoneNoise = try await makeStoneNoise(commandQueue: commandQueue, library: library)
+        let environmentCubemap = try await makeEnvironmentCubemap(
+            commandQueue: commandQueue,
+            library: library,
+            panorama: panoramaTexture,
+            moonAtlas: moonTexture
+        )
         let environment = try await GothicEnvironment(
             device: device,
             library: library,
@@ -64,7 +79,9 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             sampleCount: sampleCount,
             panorama: panoramaTexture,
             moonAtlas: moonTexture,
-            stoneTexture: stoneTexture
+            environmentCubemap: environmentCubemap,
+            stoneTexture: stoneTexture,
+            stoneNoise: stoneNoise
         )
         try Task.checkCancellation()
         return environment
@@ -93,12 +110,17 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         sampleCount: Int,
         panorama: MTLTexture,
         moonAtlas: MTLTexture,
-        stoneTexture: MTLTexture
+        environmentCubemap: MTLTexture,
+        stoneTexture: MTLTexture,
+        stoneNoise: MTLTexture
     ) throws {
         self.device = device
         self.panorama = panorama
         self.moonAtlas = moonAtlas
+        self.environmentCubemap = environmentCubemap
         self.stoneTexture = stoneTexture
+        self.stoneNoise = stoneNoise
+        materialFallback = try Self.makeMaterialFallback(device: device)
         let factory = PipelineFactory(
             device: device,
             library: library,
@@ -112,7 +134,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             descriptor.attributes[index].bufferIndex = 0
         }
         descriptor.layouts[0].stride = MemoryLayout<StoneVertex>.stride
-        stonePipeline = try factory.pipeline(MetalConfiguration.Shaders.stoneVertex, MetalConfiguration.Shaders.stoneFragment, descriptor: descriptor)
+        stoneWallPipeline = try factory.pipeline(MetalConfiguration.Shaders.stoneVertex, MetalConfiguration.Shaders.stoneWallFragment, descriptor: descriptor)
+        stoneFloorPipeline = try factory.pipeline(MetalConfiguration.Shaders.stoneVertex, MetalConfiguration.Shaders.stoneFloorFragment, descriptor: descriptor)
         shadowStonePipeline = try factory.shadowPipeline(vertex: MetalConfiguration.Shaders.shadowStoneVertex, fragment: nil, layout: descriptor)
         guard let shadowOpaqueVertex = library.makeFunction(name: MetalConfiguration.Shaders.shadowStoneVertex) else {
             throw MetalError.shaderFunctionNotFound(MetalConfiguration.Shaders.shadowStoneVertex)
@@ -144,11 +167,136 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         try Task.checkCancellation()
         var builder = StoneMeshBuilder()
         let mesh = builder.build()
-        vertexCount = mesh.count
-        guard let buffer = device.makeBuffer(bytes: mesh, length: mesh.count * MemoryLayout<StoneVertex>.stride, options: .storageModeShared) else {
+        var wallVertices: [StoneVertex] = []
+        var floorVertices: [StoneVertex] = []
+        wallVertices.reserveCapacity(mesh.count)
+        floorVertices.reserveCapacity(mesh.count)
+        for i in stride(from: 0, to: mesh.count, by: 3) {
+            let a = mesh[i]
+            let b = mesh[i + 1]
+            let c = mesh[i + 2]
+            let isHorizontalStone = a.tint.x >= 0 && a.tint.x <= 1 && a.normal.y > 0.5
+                && b.tint.x >= 0 && b.tint.x <= 1 && b.normal.y > 0.5
+                && c.tint.x >= 0 && c.tint.x <= 1 && c.normal.y > 0.5
+            if isHorizontalStone {
+                floorVertices.append(contentsOf: [a, b, c])
+            } else {
+                wallVertices.append(contentsOf: [a, b, c])
+            }
+        }
+        wallVertexCount = wallVertices.count
+        floorVertexCount = floorVertices.count
+        let orderedMesh = wallVertices + floorVertices
+        vertexCount = orderedMesh.count
+        guard let buffer = device.makeBuffer(bytes: orderedMesh, length: orderedMesh.count * MemoryLayout<StoneVertex>.stride, options: .storageModeShared) else {
             throw MetalError.bufferCreationFailed
         }
         vertices = buffer
+    }
+
+    private static func makeMaterialFallback(device: MTLDevice) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false
+        )
+        descriptor.storageMode = .shared
+        descriptor.usage = .shaderRead
+        guard let texture = device.makeTexture(descriptor: descriptor) else { throw MetalError.textureCreationFailed }
+        texture.label = "Unused material map"
+        var white = UInt32.max
+        texture.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: &white, bytesPerRow: 4)
+        return texture
+    }
+
+    private static func makeStoneNoise(commandQueue: MTLCommandQueue, library: MTLLibrary) async throws -> MTLTexture {
+        try Task.checkCancellation()
+        let device = commandQueue.device
+        let name = MetalConfiguration.Shaders.stoneNoiseKernel
+        guard let kernel = library.makeFunction(name: name) else { throw MetalError.shaderFunctionNotFound(name) }
+        let pipeline = try await device.makeComputePipelineState(function: kernel)
+        try Task.checkCancellation()
+        // Center the lattice at zero. Both floor octaves and the pedestal fit in [-64, 63].
+        let size = 128
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .r16Float, width: size, height: size, mipmapped: false
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let noise = device.makeTexture(descriptor: descriptor) else { throw MetalError.textureCreationFailed }
+        noise.label = "Stone noise lattice"
+        guard let buffer = commandQueue.makeCommandBuffer(),
+              let encoder = buffer.makeComputeCommandEncoder() else { throw MetalError.bufferCreationFailed }
+        encoder.label = "Generate stone noise"
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(noise, index: 0)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: size / 8, height: size / 8, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)
+        )
+        encoder.endEncoding()
+        await withCheckedContinuation { continuation in
+            buffer.addCompletedHandler { _ in continuation.resume() }
+            buffer.commit()
+        }
+        try Task.checkCancellation()
+        if let error = buffer.error { throw error }
+        return noise
+    }
+
+    private static func makeEnvironmentCubemap(
+        commandQueue: MTLCommandQueue,
+        library: MTLLibrary,
+        panorama: MTLTexture,
+        moonAtlas: MTLTexture
+    ) async throws -> MTLTexture {
+        try Task.checkCancellation()
+        let device = commandQueue.device
+        let name = MetalConfiguration.Shaders.environmentBakeKernel
+        guard let kernel = library.makeFunction(name: name) else { throw MetalError.shaderFunctionNotFound(name) }
+        let pipeline = try await device.makeComputePipelineState(function: kernel)
+        try Task.checkCancellation()
+
+        let size = 256
+        let descriptor = MTLTextureDescriptor.textureCubeDescriptor(
+            pixelFormat: .rgba16Float,
+            size: size,
+            mipmapped: true
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        guard let cubemap = device.makeTexture(descriptor: descriptor) else { throw MetalError.textureCreationFailed }
+        cubemap.label = "Baked environment cubemap"
+
+        guard let buffer = commandQueue.makeCommandBuffer(),
+              let encoder = buffer.makeComputeCommandEncoder() else { throw MetalError.bufferCreationFailed }
+        encoder.label = "Bake environment cubemap"
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(cubemap, index: 0)
+        encoder.setTexture(panorama, index: 1)
+        encoder.setTexture(moonAtlas, index: 2)
+        var fog = MetalConfiguration.Fog.shaderParameters()
+        encoder.setBytes(&fog, length: MemoryLayout<FogParameters>.stride, index: 6)
+        var moon = MetalConfiguration.Moon.shaderParameters
+        encoder.setBytes(&moon, length: MemoryLayout<MoonParameters>.stride, index: 7)
+        var lighting = MetalConfiguration.Lighting.shaderParameters(time: 0)
+        encoder.setBytes(&lighting, length: MemoryLayout<SceneLightingParameters>.stride, index: 9)
+        encoder.dispatchThreadgroups(
+            MTLSize(width: size / 8, height: size / 8, depth: 6),
+            threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)
+        )
+        encoder.endEncoding()
+
+        guard let blit = buffer.makeBlitCommandEncoder() else { throw MetalError.bufferCreationFailed }
+        blit.label = "Generate environment cubemap mipmaps"
+        blit.generateMipmaps(for: cubemap)
+        blit.endEncoding()
+
+        await withCheckedContinuation { continuation in
+            buffer.addCompletedHandler { _ in continuation.resume() }
+            buffer.commit()
+        }
+        try Task.checkCancellation()
+        if let error = buffer.error { throw error }
+        return cubemap
     }
 
     private static func makeShadowMap(device: MTLDevice) throws -> MTLTexture {
@@ -231,12 +379,12 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         encoder.setFragmentBytes(&fog, length: MemoryLayout<FogParameters>.stride, index: 6)
         var moon = MetalConfiguration.Moon.shaderParameters
         encoder.setFragmentBytes(&moon, length: MemoryLayout<MoonParameters>.stride, index: 7)
-        var lighting = MetalConfiguration.Lighting.shaderParameters
+        var lighting = MetalConfiguration.Lighting.shaderParameters(time: time)
         encoder.setFragmentBytes(&lighting, length: MemoryLayout<SceneLightingParameters>.stride, index: 9)
         var environment = MetalConfiguration.Environment.shaderParameters
         encoder.setFragmentBytes(&environment, length: MemoryLayout<SceneEnvironmentParameters>.stride, index: 10)
         encoder.setFragmentTexture(shadowTexture, index: 5)
-        encoder.setFragmentTexture(panorama, index: 6)
+        encoder.setFragmentTexture(environmentCubemap, index: 6)
         encoder.setFragmentTexture(moonAtlas, index: 7)
         rainSystem.encodeSharedParameters(to: encoder)
         encoder.setFragmentSamplerState(sampler, index: 0)
@@ -250,18 +398,29 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         encoder.setVertexBytes(&inverse, length: MemoryLayout<simd_float4x4>.stride, index: 2)
         encoder.setFragmentTexture(panorama, index: 0)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
-        encoder.setRenderPipelineState(stonePipeline)
         encoder.setDepthStencilState(stoneDepth)
         var sceneUniforms = uniforms
         sceneUniforms.modelMatrix = matrix_identity_float4x4
         encoder.setVertexBytes(&sceneUniforms, length: MemoryLayout<Uniforms>.stride, index: 2)
         encoder.setVertexBuffer(vertices, offset: 0, index: 0)
         encoder.setFragmentTexture(stoneTexture, index: 0)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: vertexCount)
+        if wallVertexCount > 0 {
+            encoder.setRenderPipelineState(stoneWallPipeline)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: wallVertexCount)
+        }
+        if floorVertexCount > 0 {
+            encoder.setRenderPipelineState(stoneFloorPipeline)
+            encoder.setFragmentTexture(stoneNoise, index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: wallVertexCount, vertexCount: floorVertexCount)
+        }
     }
 
     func encodeShadows(using commandBuffer: MTLCommandBuffer, snapshot: RenderSnapshot) {
-        encodeDepthPass(
+        // The light and rain projections are fixed for this environment. Only
+        // geometry and material inputs affect depth, never the animation clock.
+        let key = snapshot.shadowKey
+        guard shadowCache.withLock({ $0 != key }) else { return }
+        let moonReady = encodeDepthPass(
             using: commandBuffer,
             label: "Moon shadow pass",
             texture: shadowTexture,
@@ -269,7 +428,7 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             bias: (MetalConfiguration.Shadows.depthBias, MetalConfiguration.Shadows.slopeScale, MetalConfiguration.Shadows.biasClamp),
             snapshot: snapshot
         )
-        encodeDepthPass(
+        let rainReady = encodeDepthPass(
             using: commandBuffer,
             label: "Rain depth pass",
             texture: rainSystem.depthTexture,
@@ -277,6 +436,13 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             bias: (MetalConfiguration.Rain.depthBias, MetalConfiguration.Rain.depthSlopeScale, MetalConfiguration.Rain.depthBiasClamp),
             snapshot: snapshot
         )
+        shadowCache.withLock { $0 = moonReady && rainReady ? key : nil }
+        // Subsequent frames use the same ordered queue. Retry a failed GPU write.
+        commandBuffer.addCompletedHandler { [shadowCache] buffer in
+            if buffer.status == .error {
+                shadowCache.withLock { if $0 == key { $0 = nil } }
+            }
+        }
     }
 
     private func encodeDepthPass(
@@ -286,13 +452,14 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         viewProjection: simd_float4x4,
         bias: (depth: Float, slope: Float, clamp: Float),
         snapshot: RenderSnapshot
-    ) {
+    ) -> Bool {
         let pass = MTLRenderPassDescriptor()
         pass.depthAttachment.texture = texture
         pass.depthAttachment.loadAction = .clear
         pass.depthAttachment.storeAction = .store
         pass.depthAttachment.clearDepth = 1
-        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+        guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+        var complete = true
         encoder.label = label
         encoder.setDepthStencilState(stoneDepth)
         encoder.setDepthBias(bias.depth, slopeScale: bias.slope, clamp: bias.clamp)
@@ -316,7 +483,7 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                     for submesh in snapshot.submeshes {
                         encoder.setVertexBuffer(submesh.vertexBuffer, offset: submesh.vertexBufferOffset, index: 0)
                         if usesAlphaTest {
-                            encoder.setFragmentTexture(submesh.baseColorTexture, index: 0)
+                            encoder.setFragmentTexture(submesh.baseColorTexture ?? materialFallback, index: 0)
                             var textured: UInt32 = submesh.useBaseColorTexture ? 1 : 0
                             encoder.setFragmentBytes(&textured, length: MemoryLayout<UInt32>.stride, index: 3)
                             var baseAlpha = submesh.baseColor.w
@@ -330,6 +497,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                             indexBufferOffset: submesh.indexBufferOffset
                         )
                     }
+                } else {
+                    complete = false
                 }
             } else if let pipeline = try? shadowPipeline(for: shadowLayout, alphaTested: false) {
                 encoder.setRenderPipelineState(pipeline)
@@ -341,9 +510,12 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
                     indexBuffer: snapshot.indexBuffer,
                     indexBufferOffset: snapshot.indexBufferOffset
                 )
+            } else {
+                complete = false
             }
         }
         encoder.endEncoding()
+        return complete
     }
 
     private func shadowPipeline(for layout: ShadowVertexLayout, alphaTested: Bool) throws -> MTLRenderPipelineState {

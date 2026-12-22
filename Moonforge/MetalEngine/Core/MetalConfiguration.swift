@@ -14,6 +14,8 @@ struct MetalConfiguration {
         static let fragment = "fragment_main"
         static let modelVertex = "vertex_model"
         static let modelFragment = "fragment_model"
+        static let modelDepthFragment = "fragment_model_depth"
+        static let modelOpaqueFragment = "fragment_model_opaque"
 
         static let shadowStoneVertex = "vertex_shadow_stone"
         static let shadowModelVertex = "vertex_shadow_model"
@@ -22,7 +24,10 @@ struct MetalConfiguration {
         static let gothicSkyVertex = "vertex_gothic_sky"
         static let gothicSkyFragment = "fragment_gothic_sky"
         static let stoneVertex = "vertex_stone"
-        static let stoneFragment = "fragment_stone"
+        static let stoneNoiseKernel = "generate_stone_noise"
+        static let environmentBakeKernel = "bake_environment_cubemap"
+        static let stoneWallFragment = "fragment_stone_wall"
+        static let stoneFloorFragment = "fragment_stone_floor"
 
         static let fireflyVertex = "vertex_firefly"
         static let fireflyFragment = "fragment_firefly"
@@ -47,6 +52,12 @@ struct MetalConfiguration {
         static let clockWrapSeconds = 1024.0
         static let clearColor = (red: 0.05, green: 0.05, blue: 0.15, alpha: 1.0)
         static let maxSampleCount = 4
+        static let renderScale: CGFloat = 0.75
+        static let depthPixelFormat: MTLPixelFormat = .depth32Float
+
+        static func sampleCount(for device: MTLDevice) -> Int {
+            device.supportsTextureSampleCount(maxSampleCount) ? maxSampleCount : 1
+        }
     }
 
     // MARK: - Moon
@@ -55,25 +66,32 @@ struct MetalConfiguration {
         // Moonless cylindrical panorama: UV offset, vertical scale (3:1 image), lunar intensity.
         static let panoramaMapping = SIMD4<Float>(0.5, 0.60, 3.0 / (2 * .pi), 1.5)
         // Independently positioned world-space disk; angles are radians.
-        static let azimuth: Float = 0.675
-        static let elevation: Float = 0.52
+        static let azimuth: Float = 0.42
+        static let elevation: Float = 0.72
         static let angularRadius: Float = 0.055
         // Crater texture is sampled from the preserved original image, inside its painted disk.
         static let textureRegion = SIMD4<Float>(1370.0 / 1774.0, 196.0 / 887.0,
                                                 27.0 / 1774.0, 27.0 / 887.0)
         static let shadowCameraDistance: Float = 8.0
-        static let direction = SIMD3<Float>(sin(azimuth) * cos(elevation), sin(elevation),
-                                            -cos(azimuth) * cos(elevation))
+        static let direction = simd_normalize(SIMD3<Float>(
+            sin(azimuth) * cos(elevation), sin(elevation), -cos(azimuth) * cos(elevation)
+        ))
         static let directLightColor = SIMD3<Float>(0.72, 0.83, 1.0)
         static let directLightIntensity: Float = 3.5
 
-        static var shaderParameters: MoonParameters {
-            MoonParameters(
+        static let shaderParameters: MoonParameters = {
+            let referenceUp = abs(direction.y) > 0.99 ? SIMD3<Float>(1, 0, 0) : SIMD3<Float>(0, 1, 0)
+            let right = simd_normalize(simd_cross(direction, referenceUp))
+            let up = simd_cross(right, direction)
+            let radius = min(max(angularRadius, 0.001), 0.3)
+            return MoonParameters(
                 panoramaMapping: panoramaMapping,
-                direction: SIMD4<Float>(direction, angularRadius),
-                textureRegion: textureRegion
+                direction: SIMD4<Float>(direction, radius),
+                textureRegion: textureRegion,
+                rightAndTanRadius: SIMD4<Float>(right, tan(radius)),
+                up: SIMD4<Float>(up, 0)
             )
-        }
+        }()
     }
 
     // MARK: - Fog
@@ -144,6 +162,9 @@ struct MetalConfiguration {
         static let fpsUpdateInterval: CFTimeInterval = 0.25
         static let textureSize = 256
         static let pipelineCacheLimit = 128
+        static let textureCacheByteLimit = 64 * 1024 * 1024
+        static let geometryCacheLimit = 16
+        static let geometryCacheByteLimit = 128 * 1024 * 1024
     }
 
     // MARK: - Resources
@@ -176,8 +197,17 @@ extension MetalConfiguration {
         static let lanternFlickerSecondarySpeed: Float = 7.7
         static let lanternFlickerSecondaryAmplitude: Float = 0.02
 
-        static var shaderParameters: SceneLightingParameters {
-            SceneLightingParameters(
+        static func shaderParameters(time: Float) -> SceneLightingParameters {
+            let primaryPhase = time * lanternFlickerPrimarySpeed
+            let secondaryPhase = time * lanternFlickerSecondarySpeed
+            var intensities = SIMD4<Float>()
+            for index in 0..<lanternPositionsX.scalarCount {
+                let x = lanternPositionsX[index]
+                intensities[index] = lanternFlickerBase
+                    + sin(primaryPhase + x) * lanternFlickerPrimaryAmplitude
+                    + sin(secondaryPhase + x * 2) * lanternFlickerSecondaryAmplitude
+            }
+            return SceneLightingParameters(
                 moonLightColorIntensity: SIMD4<Float>(Moon.directLightColor, Moon.directLightIntensity),
                 fillLightDirection: SIMD4<Float>(fillLightDirection, 0),
                 fillLightColor: SIMD4<Float>(fillLightColor, 0),
@@ -192,6 +222,7 @@ extension MetalConfiguration {
                     lanternFlickerSecondarySpeed,
                     lanternFlickerSecondaryAmplitude
                 ),
+                lanternIntensities: intensities,
                 fogHaloColorAndWideIntensity: SIMD4<Float>(Fog.haloColor, Fog.haloWideIntensity),
                 fogHaloParams: SIMD4<Float>(Fog.haloWidePower, Fog.haloTightPower, Fog.haloTightIntensity, 0),
                 shadowFilterAndBias: SIMD4<Float>(
@@ -230,7 +261,7 @@ extension MetalConfiguration {
         static let moonAtlasTextureName = "GothicPanorama"
         static let stoneTextureName = "GothicStone"
         static let textureExtension = "png"
-        static let maxAnisotropy = 16
+        static let maxAnisotropy = 4
 
         // Architecture & pedestal geometry
         static let floorHalfExtent: Float = 14.0
@@ -260,22 +291,22 @@ extension MetalConfiguration {
         static let stoneVerticalBump: Float = 0.020
         static let stoneVerticalWetDarken: Float = 0.86
         static let stoneHorizontalDarkenDry: Float = 0.84
-        static let stoneHorizontalDarkenWet: Float = 0.50
+        static let stoneHorizontalDarkenWet: Float = 0.42
         static let stoneRoughnessDry: Float = 0.76
         static let stoneRoughnessWet: Float = 0.44
         static let stoneVerticalRoughness: Float = 0.68
         static let stoneNonStoneRoughness: Float = 0.86
 
         static let pedestalPuddleScale: Float = 2.1
-        static let pedestalPuddleRange = SIMD2<Float>(0.30, 0.72)
-        static let pedestalWetnessRange = SIMD2<Float>(0.28, 1.0)
+        static let pedestalPuddleRange = SIMD2<Float>(0.34, 0.62)
+        static let pedestalWetnessRange = SIMD2<Float>(0.24, 1.0)
         static let floorPuddleScale: Float = 0.95
-        static let floorPuddleRange = SIMD2<Float>(0.38, 0.78)
-        static let floorWetnessRange = SIMD2<Float>(0.16, 0.88)
-        static let puddleCoatF0Range = SIMD2<Float>(0.008, 0.036)
-        static let puddleCoatRoughnessRange = SIMD2<Float>(0.40, 0.06)
+        static let floorPuddleRange = SIMD2<Float>(0.42, 0.66)
+        static let floorWetnessRange = SIMD2<Float>(0.14, 0.96)
+        static let puddleCoatF0Range = SIMD2<Float>(0.006, 0.055)
+        static let puddleCoatRoughnessRange = SIMD2<Float>(0.42, 0.035)
         static let rippleFadeDistanceRange = SIMD2<Float>(4.5, 11.0)
-        static let rippleStrength: Float = 1.0
+        static let rippleStrength: Float = 1.25
 
         // Model rain interaction
         static let modelWetAlbedoDarken: Float = 0.78

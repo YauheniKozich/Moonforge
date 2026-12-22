@@ -28,10 +28,12 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
 
     // MARK: - Initialization
 
-    /// Initialize the cache with the specified capacity
-    /// - Parameter capacity: Maximum number of textures to cache
-    init(capacity: Int) {
-        self.cache = LRUCache(capacity: capacity)
+    /// Initialize the cache with optional count and byte-budget limits
+    /// - Parameters:
+    ///   - capacity: Maximum number of textures to cache
+    ///   - maxTotalCostBytes: Optional maximum total GPU bytes across cached textures
+    init(capacity: Int, maxTotalCostBytes: Int? = nil) {
+        self.cache = LRUCache(capacity: capacity, maxTotalCost: maxTotalCostBytes)
     }
 
     // MARK: - TextureCaching Protocol
@@ -52,12 +54,20 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
     }
 
     func set(_ key: Key, texture: Value) {
-        let evicted = cache.setValueReportingEviction(texture, forKey: key)
-        if evicted {
+        let evicted = cache.setValueReportingEvictions(
+            texture,
+            forKey: key,
+            cost: Self.allocatedBytes(for: texture)
+        )
+        if evicted > 0 {
             statsLock.withLock { state in
-                state.evictions += 1
+                state.evictions += evicted
             }
         }
+    }
+
+    private static func allocatedBytes(for texture: MTLTexture) -> Int {
+        MetalResourceMemory.byteSize(for: texture)
     }
 
     func remove(_ key: Key) {
@@ -84,6 +94,16 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
     /// The maximum capacity of the cache
     var capacity: Int {
         cache.capacity
+    }
+
+    /// Total allocated GPU memory of cached textures in bytes
+    var totalCostBytes: Int {
+        cache.totalCost
+    }
+
+    /// Optional GPU memory budget in bytes
+    var maxTotalCostBytes: Int? {
+        cache.maxTotalCost
     }
 
     // MARK: - Statistics
@@ -124,6 +144,6 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
 
 extension TextureCache: CustomStringConvertible {
     var description: String {
-        "TextureCache(count: \(count), capacity: \(capacity), hitRatio: \(String(format: "%.2f", hitRatio))"
+        "TextureCache(count: \(count), capacity: \(capacity), bytes: \(totalCostBytes), hitRatio: \(String(format: "%.2f", hitRatio)))"
     }
 }

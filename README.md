@@ -1,12 +1,12 @@
 # Moonforge
 
-Интерактивная 3D-сцена для iOS на **Metal, SwiftUI и Swift 6**. По умолчанию открывается модель Sorceress из USDZ. Камера вращается вокруг модели, а расстояние до неё плавно меняется жестом масштабирования.
+Интерактивная 3D-сцена для iOS на **Metal, MetalFX, SwiftUI и Swift 6**. По умолчанию открывается модель Sorceress из USDZ. Камера вращается вокруг модели, а расстояние до неё плавно меняется жестом масштабирования.
 
 <img src="docs/moonforge-simulator.jpg" width="300" alt="Модель Sorceress на фоне каменных арок в сцене Moonforge" />
 
 *Кадр из приложения на симуляторе iPhone 18 Pro.*
 
-[Сборка и запуск](#сборка-и-запуск) · [Debug-панель](#debug-панель) · [Архитектура](#архитектура) · [Результаты проверок](#проверенная-среда-и-результаты)
+[Быстрый старт](#быстрый-старт) · [Оптимизация под iPhone 12](#оптимизация-под-iphone-12) · [Архитектура](#архитектура) · [Debug-панель](#debug-панель) · [Сборка и запуск](#сборка-и-запуск)
 
 ## Быстрый старт
 
@@ -17,11 +17,38 @@
 
 ## О проекте
 
-[SceneView](Moonforge/Features/Scene/Views/SceneView.swift) встраивает `MTKView` в SwiftUI. [SceneRenderer](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) подготавливает окружение и начальную геометрию. Модели USDZ и OBJ загружаются через ModelIO и MetalKit, куб создаётся программно.
+[SceneView](Moonforge/Features/Scene/Views/SceneView.swift) встраивает `MTKView` в SwiftUI. [SceneRenderer](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) подготавливает окружение и начальную геометрию. Модели USDZ и OBJ загружаются через ModelIO, MetalKit и встроенный [USDZArchiveReader](Moonforge/MetalEngine/Resources/Meshes/USDZArchiveReader.swift), куб создаётся программно.
 
-Сцена включает панораму, каменные арки, постамент, тени и анимированные светлячки. Отдельная карта глубины определяет столкновения капель дождя с геометрией. Шейдеры имитируют брызги, намокание поверхностей и рябь в лужах. Рендерер обрабатывает освещение и Bloom в HDR и выводит результат в SDR.
+Сцена включает панораму, каменные арки, постамент, тени и анимированные светлячки. Отдельная карта глубины определяет столкновения капель дождя с геометрией. Шейдеры имитируют брызги, намокание поверхностей и рябь в лужах. Рендерер обрабатывает освещение и Bloom в HDR (при поддержке устройства — с масштабированием через MetalFX) и выводит результат в SDR.
 
 Интерфейс использует SwiftUI и Observation. Английские и русские строки интерфейса и сообщений об ошибках хранятся в [Localizable.xcstrings](Moonforge/App/Resources/Localizable.xcstrings). В отладочной панели используются технические названия на английском языке.
+
+## Оптимизация под iPhone 12
+
+Движок оптимизирован для мобильных GPU Apple Silicon (TBDR, базовый профиль — **iPhone 12 / A14 Bionic**):
+
+### Рендеринг и пост-обработка
+- **Масштабирование рендера + MetalFX Spatial Upscaling**: основной HDR-проход (с MSAA 4× при поддержке устройства) рендерится с коэффициентом `renderScale = 0.75` ([MetalConfiguration](Moonforge/MetalEngine/Core/MetalConfiguration.swift)), после чего при поддержке устройства (`MTLFXSpatialScalerDescriptor.supportsDevice`) восстанавливается до полного разрешения drawable через `MTLFXSpatialScaler` в [BloomPostProcessor](Moonforge/MetalEngine/Rendering/BloomPostProcessor.swift). Самому `MTKView` не выделяются MSAA и depth-буферы (`sampleCount = 1`, `depthStencilPixelFormat = .invalid`), так как композит выводится напрямую в drawable.
+- **Сохранение Apple Silicon TBDR HSR (Hidden Surface Removal)**: в [ModelIOGeometryMaterials](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryMaterials.swift) определяется непрозрачность текстуры базового цвета (`isBaseColorTextureOpaque`). Непрозрачные части сетки рисуются отдельным шейдером `fragment_model_opaque` без `discard_fragment()` и с отсечением нелицевых граней (`.back`) в [GeometryDrawEncoder](Moonforge/MetalEngine/Rendering/Components/GeometryDrawEncoder.swift).
+- **Предварительный depth-проход для alpha-tested геометрии**: для сабмешей с альфа-каналом в базовой текстуре выполняется предварительный проход глубины `fragment_model_depth` (`colorAttachments[0].writeMask = []`), уменьшающий overdraw на основном цветном проходе.
+- **Кэширование карт теней и глубины дождя**: `GothicEnvironment` хранит `shadowCache` по ключу `RenderSnapshot.ShadowKey` (`geometryID`, `rotation`, `texturesEnabled`). Вращение и масштабирование камеры больше не вызывают перерисовку карты теней (`2048×2048`) и depth-карты дождя (`1024×1024`) на каждом кадре.
+- **Разделение проходов окружения и запекание на GPU**: при инициализации [GothicEnvironment](Moonforge/MetalEngine/Rendering/GothicEnvironment.swift) compute-ядра `generate_stone_noise` и `bake_environment_cubemap` заранее запекают 2D-шум камня и cubemap окружения. Каменная геометрия разделена на `fragment_stone_wall` и `fragment_stone_floor`, чтобы стены не выполняли вычисления луж и ряби.
+
+### Шейдеры и загрузка ресурсов
+- **FP16 (`half`) и перенос вычислений на CPU**: фрагментные шейдеры сцены, материалов, освещения, тумана и дождя переведены на `half`-точность (`half3`/`half4`, `texture2d<half>`). Мерцание фонарей (`lanternIntensities`) вычисляется на CPU один раз на кадр в `MetalConfiguration.Lighting.shaderParameters(time:)`. Анизотропия сэмплера снижена с `16` до `4`.
+- **Прямое чтение USDZ через memory-mapping**: [USDZArchiveReader](Moonforge/MetalEngine/Resources/Meshes/USDZArchiveReader.swift) читает несжатые записи USDZ через `Data(contentsOf:options:.mappedIfSafe)` и передаёт текстуры в `MTKTextureLoader` напрямую вместо `MDLAsset.loadTextures()`, избегая лишних копирований и ошибок декодера CoreVideo (`err -6680`).
+- **Бюджеты GPU-памяти в кэшах**: [LRUCache](Moonforge/MetalEngine/Utilities/Data/LRUCache.swift) поддерживает лимит по суммарному объёму в байтах (`maxTotalCost`), а [MetalResourceMemory](Moonforge/MetalEngine/Utilities/Data/MetalResourceMemory.swift) вычисляет размер буферов и текстур (через `allocatedSize` или расчёт по формату/мипмапам). Кэш текстур ограничен `64 MiB`, кэш геометрии — `16` записями и `128 MiB`.
+
+### Профилирование на iPhone 12 (Xcode Metal Debugger)
+Замеры счётчиков GPU для основного прохода `Command 58 - RenderEncoder - MTLCommandBuffer 1` на текущей оптимизированной версии (два кадра с разным ракурсом):
+
+| Метрика | Замер 1 | Замер 2 |
+| --- | --- | --- |
+| Potential Hotspots / Bottlenecks | `No potential bottlenecks detected` | `Primitive culling is high - 53.05%` (рекомендация: `Consider occlusion culling`) |
+| GPU Time (Draw / Encoder) | `2.52 ms` / `8.09 ms` | `3.11 ms` / `8.53 ms` |
+| Bytes Read From Device Memory | `64.23 MiB` | `68.36 MiB` |
+| Bytes Written To Device Memory | `10.29 MiB` | `10.54 MiB` |
+| ALU Limiter / F32 / F16 Utilization | `84.44%` / `60.31%` / `16.46%` | `85.41%` / `61.18%` / `16.76%` |
 
 ## Требования
 
@@ -78,12 +105,17 @@ Moonforge/
 │   ├── Rendering/
 │   │   ├── Components/
 │   │   ├── BaseRenderer.swift
+│   │   ├── BloomPostProcessor.swift
 │   │   ├── FrameRenderer.swift
 │   │   ├── CameraZoomSmoother.swift
 │   │   ├── StoneMeshBuilder.swift
 │   │   └── …
 │   ├── Resources/
 │   │   ├── Meshes/
+│   │   │   ├── ModelIOGeometry.swift
+│   │   │   ├── ModelIOGeometryMaterials.swift
+│   │   │   ├── ModelIOGeometryCache.swift
+│   │   │   └── USDZArchiveReader.swift
 │   │   └── Textures/
 │   ├── Shaders/
 │   │   ├── Common/
@@ -92,6 +124,8 @@ Moonforge/
 │   │   └── PostProcess/
 │   └── Utilities/
 │       ├── Data/
+│       │   ├── LRUCache.swift
+│       │   └── MetalResourceMemory.swift
 │       └── Math/
 │
 ├── Info.plist
@@ -145,7 +179,8 @@ Moonforge/
 **[`FrameRenderer`](Moonforge/MetalEngine/Rendering/FrameRenderer.swift)**
 
 - хранит снимок сцены, окружение и процессор Bloom под отдельными блокировками
-- кодирует карты глубины, основной проход и Bloom, затем отправляет командный буфер на выполнение
+- вычисляет целевой размер рендера с учётом `renderScale`, кодирует карты глубины (при изменении `ShadowKey`), основной HDR-проход (включая предварительный depth-проход `drawDepth`), MetalFX-апскейлинг и Bloom, затем отправляет командный буфер на выполнение
+- запрашивает `MTLDrawable` только перед финальным полноэкранным композитингом, чтобы не удерживать drawable во время рендера сцены
 - возвращает `true`, если кадр отправлен на показ. По этому признаку `BaseRenderer` обновляет счётчик FPS
 
 **`RenderTimingComponent`**
@@ -156,17 +191,17 @@ Moonforge/
 
 **`SnapshotBuilder`**
 
-- строит immutable `RenderSnapshot` (включая `ShadowVertexLayout` из `vertexDescriptor`)
+- строит immutable `RenderSnapshot` (включая `ShadowKey`, `ShadowVertexLayout` из `vertexDescriptor`, `opaquePipeline` и `alphaTestPipelines`)
 - связывает камеру, матрицы (`Uniforms`), pipeline, submeshes и текстуры
 
 **`GeometryDrawEncoder`**
 
-- инкапсулирует рендеринг модели: раздельные opaque и отсортированные по глубине transparent проходы для submeshes, а также отрисовку процедурной геометрии
+- инкапсулирует предварительный проход глубины (`drawDepth`) для alpha-tested геометрии, раздельные opaque (с back-face culling), masked и отсортированные по глубине transparent проходы для submeshes, а также отрисовку процедурной геометрии
 
 **`SceneEnvironmentRendering`, `GothicEnvironment` и `RainSystem`**
 
-- [`StoneMeshBuilder`](Moonforge/MetalEngine/Rendering/StoneMeshBuilder.swift) создаёт геометрию пола, постамента, арок и фонарей
-- `SceneEnvironmentRendering` и его реализации отделяют рендер окружения (небо, каменный постамент и арки, лужи с рябью, туман, параметры луны, карту теней, частицы-светлячки и дождь) от `BaseRenderer`
+- [`StoneMeshBuilder`](Moonforge/MetalEngine/Rendering/StoneMeshBuilder.swift) создаёт геометрию пола, постамента, арок и фонарей; `GothicEnvironment` разделяет её на буферы стен и пола
+- `SceneEnvironmentRendering` и его реализации отделяют рендер окружения (небо, запечённый cubemap окружения, каменный постамент и арки, лужи с рябью, туман, параметры луны, кэшируемую карту теней, частицы-светлячки и дождь) от `BaseRenderer`
 - `GothicEnvironment` кэширует shadow pipelines по `ShadowVertexLayout`, поддерживая тени как от `ModelIOGeometry`, так и от процедурной геометрии без жёстко зашитого vertex stride
 - `RainSystem` строит карту глубины вдоль направления падения капель с учётом ветра для столкновений дождя с геометрией, рендерит капли, брызги и передаёт параметры намокания/подтёков модели и поверхности (`SceneRain.h`)
 
@@ -187,11 +222,15 @@ Moonforge/
 | Допустимая дистанция камеры | `0.5...5.0` |
 | Поле зрения | `π / 4` |
 | Near / far clipping | `0.1 / 100.0` |
+| Коэффициент разрешения рендера (`renderScale`) | `0.75` (с MetalFX-апскейлингом до `1.0`) |
+| Макс. анизотропия сэмплера | `4` |
 | Карта теней / depth-карта дождя | `2048 × 2048` / `1024 × 1024` |
 | Капли дождя / брызги / светлячки | `1600` / `360` / `50` |
 | Уровни Bloom-пирамиды | `4` (`rgba16Float`) |
 | Размер fallback-текстуры | `256 × 256` |
 | Лимит pipeline-кэша | `128` записей |
+| Лимит texture-кэша | `64 MiB` |
+| Лимит geometry-кэша | `16` моделей / `128 MiB` |
 
 ### Настройки приложения
 
@@ -225,9 +264,9 @@ Moonforge/
 
 Если во время переключения модели произошёл сбой окружения, приоритет получает восстановление рендерера.
 
-### HDR и Bloom
+### HDR, MetalFX и Bloom
 
-Сцена и промежуточный MSAA-буфер используют `rgba16Float`, сохраняя значения яркости выше `1` до извлечения Bloom. Для Bloom яркие участки извлекаются в текстуру с четвертью ширины и высоты кадра. Затем три прохода уменьшают разрешение, а три обратных прохода объединяют уровни пирамиды. Результат смешивается с исходной сценой. Перед выводом в SDR-drawable (`bgra8Unorm_srgb`) применяется fitted ACES tone mapping. При поддержке устройства используется MSAA 4×, иначе 1×.
+Сцена, её MSAA-буфер и depth-буфер выделяются внутри [BloomPostProcessor](Moonforge/MetalEngine/Rendering/BloomPostProcessor.swift) с масштабом `0.75` (`rgba16Float`, MSAA 4× при поддержке устройства, иначе 1×). После основного прохода и разрешения MSAA, если устройство поддерживает `MTLFXSpatialScaler`, сцена масштабируется в HDR до полного разрешения drawable. Для Bloom яркие участки извлекаются в текстуру с четвертью ширины и высоты сцены; затем три прохода уменьшают разрешение, а три обратных прохода объединяют уровни пирамиды. Финальный композит смешивает сцену с Bloom, применяет fitted ACES tone mapping и выводит результат в SDR-drawable (`bgra8Unorm_srgb`).
 
 ## Debug-панель
 
@@ -247,35 +286,15 @@ Moonforge/
 
 ## Модели, кэши и ограничения
 
-В [каталоге моделей](Moonforge/App/Resources/Models/) находятся `Sorceress.usdz` и `icosphere.obj`. Текстуры материалов загружает `ModelIOGeometry` через `MTKTextureLoader`.
+В [каталоге моделей](Moonforge/App/Resources/Models/) находятся `Sorceress.usdz` и `icosphere.obj`. Текстуры материалов загружает [ModelIOGeometryMaterials](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryMaterials.swift) через `MTKTextureLoader`, а встроенные ресурсы USDZ извлекаются напрямую через [USDZArchiveReader](Moonforge/MetalEngine/Resources/Meshes/USDZArchiveReader.swift) без `MDLAsset.loadTextures()`.
 
-- [ModelIOGeometryCache](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryCache.swift) хранит до пяти вариантов модели. Ключ включает имя ресурса, расширение, URL бандла и начальную дистанцию камеры. Одновременные асинхронные запросы одного ключа разделяют одну задачу. Отмена одного запроса сохраняет работу для остальных. `remove` и `clear` исключают повторную запись устаревших результатов.
-- [TextureRepository](Moonforge/MetalEngine/Resources/Textures/TextureRepository.swift) проверяет поколение загрузки при публикации. Параллельные запросы текстуры могут выполняться независимо. Если один из них уже завершился успешно, поздняя ошибка другого запроса не заменит текстуру резервной шахматной текстурой.
+- [ModelIOGeometryCache](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryCache.swift) хранит до `16` вариантов модели с общим бюджетом GPU-памяти до `128 MiB`. Ключ включает имя ресурса, расширение, URL бандла и начальную дистанцию камеры. Одновременные асинхронные запросы одного ключа разделяют одну задачу. Отмена одного запроса сохраняет работу для остальных. `remove` и `clear` исключают повторную запись устаревших результатов.
+- [TextureRepository](Moonforge/MetalEngine/Resources/Textures/TextureRepository.swift) и [TextureCache](Moonforge/MetalEngine/Resources/Textures/TextureCache.swift) ограничивают кэш текстур бюджетом `64 MiB` (через `MetalResourceMemory`) и проверяют поколение загрузки при публикации. Если один из параллельных запросов уже завершился успешно, поздняя ошибка другого запроса не заменит текстуру резервной шахматной текстурой.
 - [PipelineManager](Moonforge/MetalEngine/Pipeline/PipelineManager.swift) обновляет поколение при `cleanup()` и очищает кэши конвейеров и состояний глубины. Результат компиляции из предыдущего поколения отклоняется с `CancellationError`.
-
-Лимиты кэшей задаются числом записей. Расход памяти зависит от размеров моделей и текстур. Специальной обработки предупреждений о нехватке памяти пока нет.
-
-## Диагностика JPEG-текстур Sorceress
-
-При диагностике на симуляторе iPhone 18 Pro с iOS 27 наблюдались следующие сообщения.
-
-```text
-CVPixelBufferCreate returned err -6680. width 2048, height 2048, pixel format RGBA
-CVPixelBufferCreate returned err -6680. width 1024, height 1024, pixel format RGBA
-```
-
-`-6680` — [`kCVReturnInvalidPixelFormat`](https://developer.apple.com/documentation/corevideo/kcvreturninvalidpixelformat): запрошенный формат не поддерживается для этого буфера. Это не код ошибки нехватки памяти.
-
-Диагностика LLDB 14 октября 2026 года установила источник: `ModelIOGeometry.init` → `asset.loadTextures()` → ModelIO → CoreGraphics → JPEG-декодер ImageIO → CMPhoto → `CVPixelBufferCreate`. Размеры соответствуют двум emission-картам внутри `Sorceress.usdz`:
-
-- `0/Material.002_emissive_scale0.jpg` — 2048×2048;
-- `0/Material_emissive.jpg` — 1024×1024.
-
-В том запуске подготовка модели завершилась корректно. Текстуры свечения для всех частей сетки были созданы в формате `rgba8Unorm_srgb`.
 
 ## Проверенная среда и результаты
 
-Последняя локальная проверка — **19 декабря 2026 года**. Использовались Xcode 27.3 (27C47), компилятор Swift 6.4.4 и симулятор iPhone 18 Pro с iOS 27.3.
+Последний зафиксированный полный прогон автотестов и линтера — **19 декабря 2026 года** (до ветки оптимизации под iPhone 12). Использовались Xcode 27.3 (27C47), компилятор Swift 6.4.4 и симулятор iPhone 18 Pro с iOS 27.3:
 
 | Проверка | Результат |
 | --- | --- |
@@ -284,9 +303,7 @@ CVPixelBufferCreate returned err -6680. width 1024, height 1024, pixel format RG
 | Swift Testing, Debug с Thread Sanitizer | 158 из 158 тестов, без пропусков и сообщений о гонках данных |
 | SwiftLint 0.65.1, строгий режим без кэша | 87 Swift-файлов, 0 нарушений |
 
-На симуляторе проверены поворот экрана, закрытие панели при переходе в настройки и её вёрстка с увеличенным текстом. В отдельной диагностической сборке с искусственным сбоем окружения проверены русское сообщение об ошибке, сохранение кнопки «Повторить» при смене модели и восстановление сцены.
-
-На физическом устройстве в этом прогоне не проверялись стабильность 120 FPS, нагрузка на GPU, расход памяти и энергии, мультитач и VoiceOver.
+После внесения оптимизаций под **iPhone 12** проведено профилирование в Xcode Metal Debugger на физическом устройстве (результаты приведены в разделе [Оптимизация под iPhone 12](#оптимизация-под-iphone-12)), а также добавлены тесты в `USDZLoadingTests`, `TextureCacheTests`, `LRUCacheTests` и `SnapshotBuilderTests`. Полный повторный прогон `MoonforgeTests` и `swiftlint` после этих правок необходимо выполнить локально перед коммитом.
 
 ## Тестирование
 
@@ -298,7 +315,10 @@ CVPixelBufferCreate returned err -6680. width 1024, height 1024, pixel format RG
 | [SettingsViewModelTests](MoonforgeTests/Features/Settings/SettingsViewModelTests.swift) | Миграция темы, проверка настроек и исключение лишних сохранений |
 | [ResourceInvalidationTests](MoonforgeTests/MetalEngine/Resources/ResourceInvalidationTests.swift) | Совместная загрузка модели, отмена отдельного запроса и очистка кэшей во время работы |
 | [TextureRepositoryConcurrencyTests](MoonforgeTests/MetalEngine/Resources/TextureRepositoryConcurrencyTests.swift) | Попадание в кэш, отмена, поздняя ошибка загрузки и публикация после очистки |
-| [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) | Матрицы, соответствие структур Swift и Metal, отсутствие окружения, Bloom, дождь и рябь |
+| [TextureCacheTests](MoonforgeTests/MetalEngine/Resources/TextureCacheTests.swift) | Лимит по количеству и бюджету GPU-памяти в байтах |
+| [USDZLoadingTests](MoonforgeTests/MetalEngine/Resources/USDZLoadingTests.swift) | Извлечение и разбор встроенных ресурсов USDZ через `USDZArchiveReader` |
+| [LRUCacheTests](MoonforgeTests/MetalEngine/Utilities/LRUCacheTests.swift) | Вытеснение по ёмкости и по суммарной стоимости (`maxTotalCost`) |
+| [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) | Матрицы, соответствие структур Swift и Metal, `ShadowKey`, непрозрачность текстур, Bloom, дождь и рябь |
 | [RenderTimingComponentTests](MoonforgeTests/MetalEngine/Rendering/RenderTimingComponentTests.swift) | Ограничение времени кадра, интервалы обновления FPS и сброс таймера |
 
 ## Сборка и запуск
