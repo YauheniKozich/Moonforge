@@ -256,7 +256,7 @@
 
 ## Сборка и запуск
 
-Из корня проекта в Bash с Python 3 и [SwiftLint](SWIFTLINT.md). [Скрипт выбора симулятора](.github/scripts/simulator.py) предпочитает запущенный iPhone с iOS 18+, затем новейшую доступную версию iOS. [GitHub Actions](.github/workflows/ci.yml) проверяет SDK и компилятор, запускает SwiftLint, тесты Debug и сборку Release. Thread Sanitizer запускается отдельно локально.
+Из корня проекта в Bash с Python 3 и [SwiftLint](SWIFTLINT.md). [Скрипт выбора симулятора](.github/scripts/simulator.py) предпочитает запущенный iPhone с iOS 18+, затем новейшую доступную версию iOS. [GitHub Actions](.github/workflows/ci.yml) проверяет SDK и компилятор, запускает SwiftLint, сборку Release и тесты Debug. Thread Sanitizer запускается отдельно локально.
 
 ```bash
 set -eo pipefail

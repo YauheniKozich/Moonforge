@@ -61,16 +61,16 @@ jobs:
             xcrun simctl list devices available
             exit 1
           fi
-          xcrun simctl bootstatus "${destination##*=}" -b
           echo "DESTINATION=$destination" >> "$GITHUB_ENV"
-
-      - name: Test Debug
-        run: |
-          xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
-            -configuration Debug -destination "$DESTINATION" \
-            -parallel-testing-enabled NO test
 
       - name: Build Release
         run: |
           xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
             -configuration Release -destination "$DESTINATION" build
+
+      - name: Test Debug
+        timeout-minutes: 15
+        run: |
+          xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+            -configuration Debug -destination "$DESTINATION" \
+            -parallel-testing-enabled NO test

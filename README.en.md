@@ -99,7 +99,7 @@ Open the sliders panel and drag up to expand it. The FPS counter measures frames
 
 ## Build and test
 
-Run from the repository root in Bash with Python 3 and [SwiftLint](SWIFTLINT.md). The [selector](.github/scripts/simulator.py) prefers a booted iPhone running iOS 18+, then the newest available runtime. [CI](.github/workflows/ci.yml) checks the SDK and compiler, runs strict lint and Debug tests, then builds Release. Thread Sanitizer runs separately locally.
+Run from the repository root in Bash with Python 3 and [SwiftLint](SWIFTLINT.md). The [selector](.github/scripts/simulator.py) prefers a booted iPhone running iOS 18+, then the newest available runtime. [CI](.github/workflows/ci.yml) checks the SDK and compiler, runs strict lint, builds Release and runs Debug tests. Thread Sanitizer runs separately locally.
 
 ```bash
 set -eo pipefail
