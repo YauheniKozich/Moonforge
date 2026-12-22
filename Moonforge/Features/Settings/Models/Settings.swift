@@ -2,7 +2,7 @@
 //  Settings.swift
 //  Moonforge
 //
-//  Created by Codex on 19.03.26.
+//  Created by Yauheni Kozich on 19.03.26.
 //
 
 import Foundation

@@ -1,0 +1,43 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    name: SwiftLint & iOS Simulator Tests
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select latest Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP/Contents/Developer"
+          xcodebuild -version
+
+      - name: SwiftLint
+        run: |
+          if ! command -v swiftlint >/dev/null 2>&1; then
+            brew install swiftlint
+          fi
+          swiftlint lint --strict --no-cache
+
+      - name: Build & Test (Debug)
+        run: |
+          DESTINATION=$(xcodebuild -project Moonforge.xcodeproj -scheme Moonforge -showdestinations \
+            | grep "platform:iOS Simulator" \
+            | grep -v "placeholder" \
+            | grep "iPhone" \
+            | head -n 1 \
+            | sed -E 's/.*id:([^,]+),.*/platform=iOS Simulator,id=\1/')
+          echo "Using destination: $DESTINATION"
+          xcodebuild -project Moonforge.xcodeproj -scheme Moonforge \
+            -configuration Debug -destination "$DESTINATION" \
+            -parallel-testing-enabled NO test

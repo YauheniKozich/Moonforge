@@ -2,7 +2,7 @@
 //  SceneView.swift
 //  Moonforge
 //
-//  Created by assistant on 20.10.25.
+//  Created by Yauheni Kozich on 20.10.25.
 //  Refactored by Yauheni Kozich on 17.03.26.
 //
 

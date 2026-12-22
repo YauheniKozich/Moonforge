@@ -6,8 +6,8 @@ Moonforge uses Swift 6 language mode. The engine sources live in [Moonforge/Meta
 
 | Component | Owner and synchronization |
 | --- | --- |
-| [BaseRenderer](../Moonforge/MetalEngine/Rendering/BaseRenderer.swift) | MainActor owns setup, geometry selection, the current render state, debug information and snapshot construction. The drawable size and lifecycle generation have separate locks. |
-| [MetalViewDelegate](../Moonforge/MetalEngine/Rendering/MetalViewDelegate.swift) | The MainActor delegate updates the snapshot before drawing and on drawable size changes. The nonisolated draw entry point is called directly. |
+| [BaseRenderer](../Moonforge/MetalEngine/Rendering/BaseRenderer.swift) | MainActor owns setup, geometry selection, frame encoding (`draw(in:)`), the current render state, debug information and snapshot construction. The drawable size and lifecycle generation have separate locks for nonisolated cleanup and size updates. |
+| [MetalViewDelegate](../Moonforge/MetalEngine/Rendering/MetalViewDelegate.swift) | The MainActor delegate updates the snapshot before drawing and on drawable size changes, then calls `draw(in:)` on MainActor. |
 | CameraComponent and RotationStateManager | Each protects its mutable state with its own lock. Snapshot construction uses copied camera and rotation values. |
 | [FrameRenderer](../Moonforge/MetalEngine/Rendering/FrameRenderer.swift) | The snapshot, environment and bloom processor use separate locks. Submission retains the resources it reads for the frame. |
 | RenderTimingComponent | The timing lock protects timestamps, delta time and FPS counters. BaseRenderer counts submitted frames and configures a 0.25 second FPS interval. Delegate updates run on MainActor. |

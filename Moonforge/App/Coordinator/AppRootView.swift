@@ -2,7 +2,7 @@
 //  AppRootView.swift
 //  Moonforge
 //
-//  Created by Codex on 21.03.26.
+//  Created by Yauheni Kozich on 21.03.26.
 //
 
 import SwiftUI

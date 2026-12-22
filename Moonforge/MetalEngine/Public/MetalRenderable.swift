@@ -35,6 +35,5 @@ protocol MetalRenderable: AnyObject {
     func updateRenderSnapshot(for view: MTKView)
     func resetTiming()
 
-    nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor)
     nonisolated func cleanup()
 }

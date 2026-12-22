@@ -4,7 +4,7 @@
 @preconcurrency import MetalKit
 
 /// Mutable CPU state is accessed only under FrameRenderer.bloomLock. Frame textures are
-/// encoded on the renderer's single command queue; Metal tracks the pass hazards.
+/// encoded sequentially from @MainActor on the renderer's single command queue; Metal tracks hazards.
 final class BloomPostProcessor: @unchecked Sendable {
     static let scenePixelFormat = MetalConfiguration.Bloom.scenePixelFormat
     static let pyramidLevels = MetalConfiguration.Bloom.pyramidLevels

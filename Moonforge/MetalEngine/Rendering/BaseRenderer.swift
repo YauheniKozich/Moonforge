@@ -18,7 +18,8 @@ private let drawableSignpostLog = OSLog(subsystem: "qwerty.MyMetal", category: "
 ///
 /// Thread safety model:
 /// - @MainActor: setup, rotate, camera controls, geometry switching, state mutations
-/// - nonisolated: draw (Metal thread), cleanup (any thread), updateDrawableSize
+/// - @MainActor: setup, draw(in:), geometry switching, state, snapshot building, MetalRendererDelegate callbacks
+/// - nonisolated: cleanup (any thread), updateDrawableSize (MTKView callbacks), pause/resume locks
 /// - frameRenderer.snapshotLock: protects snapshot between Main thread (writer) and render thread (reader)
 ///
 /// Architecture:
@@ -49,11 +50,12 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     private(set) var shaderLibrary: MTLLibrary?
     weak var metalView: MTKView?
-    private var colorPixelFormat: MTLPixelFormat?
+    var colorPixelFormat: MTLPixelFormat?
     let sceneSampleCount: Int
-    private let depthPixelFormat = MetalConfiguration.Scene.depthPixelFormat
+    let depthPixelFormat = MetalConfiguration.Scene.depthPixelFormat
     let geometryRegistry = GeometryRegistry()
     var currentGeometryKey: String?
+    private(set) var requestedGeometryKey: String?
     var modelLoadStatus: ModelLoadStatus = .notApplicable
     var modelTextureEnabled: Bool = true
     var zoom = CameraZoomSmoother()
@@ -219,7 +221,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     private(set) var geometrySwitchError: Error?
 
-    private func depthFragment(for geometry: GeometrySource, library: MTLLibrary) -> MTLFunction? {
+    func depthFragment(for geometry: GeometrySource, library: MTLLibrary) -> MTLFunction? {
         guard geometry.shaderNames.vertex == MetalConfiguration.Shaders.modelVertex,
               geometry.shaderNames.fragment == MetalConfiguration.Shaders.modelFragment,
               geometry.submeshes.contains(where: { $0.useBaseColorTexture && !$0.isBaseColorTextureOpaque }),
@@ -229,6 +231,11 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     }
 
     func switchGeometry(to geometry: GeometrySource) {
+        cancelPendingGeometryLoad()
+        applyGeometry(geometry)
+    }
+
+    private func applyGeometry(_ geometry: GeometrySource) {
         geometryRequestID &+= 1
         geometrySwitchError = nil
         do {
@@ -283,16 +290,27 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     }
 
     func switchGeometry(named name: String) {
+        cancelPendingGeometryLoad()
+        requestedGeometryKey = name
         geometryRequestID &+= 1
         geometrySwitchError = nil
         modelLoadStatus = .loading
         do {
             let geometry = try geometryRegistry.make(name, device: device)
-            switchGeometry(to: geometry)
+            applyGeometry(geometry)
             guard geometrySwitchError == nil else { return }
             currentGeometryKey = name
         } catch {
             reportGeometryFailure(error)
+        }
+    }
+
+    private func cancelPendingGeometryLoad() {
+        geometryLoadTask?.cancel()
+        geometryLoadTask = nil
+        if isGeometryLoading {
+            isGeometryLoading = false
+            notifyLoadingStateChanged()
         }
     }
 
@@ -308,6 +326,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
     }
 
     func switchGeometryAsync(named name: String) async throws {
+        requestedGeometryKey = name
         geometryRequestID &+= 1
         let requestID = geometryRequestID
         let generation = lifecycleGeneration.withLock { $0 }
@@ -319,36 +338,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         do {
             geometry = try await geometryRegistry.makeAsync(name, device: device)
             try Task.checkCancellation()
-            if let library = shaderLibrary,
-               let colorPixelFormat,
-               let vertex = library.makeFunction(name: geometry.shaderNames.vertex),
-               let fragment = library.makeFunction(name: geometry.shaderNames.fragment) {
-                _ = try await pipelineManager.createPipelineAsync(
-                    vertexFunction: vertex,
-                    fragmentFunction: fragment,
-                    vertexDescriptor: geometry.vertexDescriptor,
-                    colorPixelFormat: colorPixelFormat,
-                    depthStencilPixelFormat: depthPixelFormat,
-                    sampleCount: sceneSampleCount,
-                    isBlendingEnabled: geometry.isBlendingEnabled
-                )
-                var unblended: [MTLFunction] = []
-                if let mask = depthFragment(for: geometry, library: library) {
-                    unblended += [mask, fragment]
-                }
-                if let name = geometry.opaqueFragmentName, let opaque = library.makeFunction(name: name) {
-                    unblended.append(opaque)
-                }
-                for function in unblended {
-                    _ = try await pipelineManager.createPipelineAsync(
-                        vertexFunction: vertex, fragmentFunction: function,
-                        vertexDescriptor: geometry.vertexDescriptor,
-                        colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
-                        sampleCount: sceneSampleCount
-                    )
-                }
-                try Task.checkCancellation()
-            }
+            try await precompilePipelinesAsync(for: geometry)
         } catch {
             guard requestID == geometryRequestID, !isCleaned,
                   lifecycleGeneration.withLock({ $0 }) == generation else { throw CancellationError() }
@@ -364,7 +354,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         guard requestID == geometryRequestID, !isCleaned,
               lifecycleGeneration.withLock({ $0 }) == generation else { throw CancellationError() }
         isGeometryLoading = false
-        switchGeometry(to: geometry)
+        applyGeometry(geometry)
         notifyLoadingStateChanged()
         if let error = geometrySwitchError { throw error }
         currentGeometryKey = name
@@ -429,7 +419,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
     // MARK: - Draw
 
-    nonisolated func submitFrame(
+    func submitFrame(
         size: CGSize,
         clearColor: MTLClearColor,
         edrHeadroom: Float = 1.0,

@@ -483,7 +483,6 @@ final class TestSceneRenderer: MetalRenderable, ObjectRotating, GeometrySwitchin
 
     func updateRenderSnapshot(for view: MTKView) {}
     func resetTiming() { resetTimingCount += 1 }
-    nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {}
     nonisolated func cleanup() {}
     func rotateObject(deltaX: Float, deltaY: Float) {
         rotateCallCount += 1

@@ -59,9 +59,10 @@ final class SceneRenderer: BaseRenderer {
             sampleCount: sceneSampleCount
         )
 
-        // Prepare the initial model asynchronously; failures go to the renderer delegate.
-        if let initialGeometryName, availableGeometries.contains(initialGeometryName) {
-            startGeometryLoad(named: initialGeometryName)
+        // Prepare the latest requested or initial model asynchronously; failures go to the renderer delegate.
+        let targetGeometry = currentGeometryKey ?? requestedGeometryKey ?? initialGeometryName
+        if let targetGeometry, availableGeometries.contains(targetGeometry) {
+            startGeometryLoad(named: targetGeometry)
         } else if currentGeometryName == "none", let firstGeometry = availableGeometries.first {
             startGeometryLoad(named: firstGeometry)
         }

@@ -37,6 +37,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     private let shadowModelVertexFunction: MTLFunction
     private let shadowModelFragmentFunction: MTLFunction
     private let shadowPipelinesLock = OSAllocatedUnfairLock(initialState: [ShadowPipelineKey: MTLRenderPipelineState]())
+    private let failedShadowPipelinesLock = OSAllocatedUnfairLock(initialState: Set<ShadowPipelineKey>())
+    private static let shadowLogger = os.Logger(subsystem: "qwerty.MyMetal", category: "GothicEnvironment")
     struct MoonState: Sendable {
         var azimuth: Float
         var elevation: Float
@@ -329,8 +331,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     ) -> Bool {
         if !snapshot.submeshes.isEmpty {
             let usesAlphaTest = shadowLayout.uvOffset != nil
-            guard let pipeline = try? shadowPipeline(for: shadowLayout, alphaTested: usesAlphaTest) else {
-                return false
+            guard let pipeline = shadowPipelineOrLog(for: shadowLayout, alphaTested: usesAlphaTest) else {
+                return true
             }
             encoder.setRenderPipelineState(pipeline)
             if usesAlphaTest {
@@ -355,8 +357,8 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             }
             return true
         }
-        guard let pipeline = try? shadowPipeline(for: shadowLayout, alphaTested: false) else {
-            return false
+        guard let pipeline = shadowPipelineOrLog(for: shadowLayout, alphaTested: false) else {
+            return true
         }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBuffer(snapshot.vertexBuffer, offset: snapshot.vertexBufferOffset, index: 0)
@@ -368,6 +370,22 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
             indexBufferOffset: snapshot.indexBufferOffset
         )
         return true
+    }
+
+    private func shadowPipelineOrLog(for layout: ShadowVertexLayout, alphaTested: Bool) -> MTLRenderPipelineState? {
+        let key = ShadowPipelineKey(layout: layout, alphaTested: alphaTested)
+        if failedShadowPipelinesLock.withLock({ $0.contains(key) }) {
+            return nil
+        }
+        do {
+            return try shadowPipeline(for: layout, alphaTested: alphaTested)
+        } catch {
+            let inserted = failedShadowPipelinesLock.withLock { $0.insert(key).inserted }
+            if inserted {
+                Self.shadowLogger.error("Failed to compile shadow pipeline (alphaTested=\(alphaTested)): \(error.localizedDescription)")
+            }
+            return nil
+        }
     }
 
     private func shadowPipeline(for layout: ShadowVertexLayout, alphaTested: Bool) throws -> MTLRenderPipelineState {

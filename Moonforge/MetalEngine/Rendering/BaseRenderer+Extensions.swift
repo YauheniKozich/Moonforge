@@ -1,5 +1,5 @@
-import Metal
-import MetalKit
+@preconcurrency import Metal
+@preconcurrency import MetalKit
 import os
 
 // MARK: - Snapshot & Helpers
@@ -72,7 +72,7 @@ extension BaseRenderer {
         desc.mipFilter = .linear
         desc.sAddressMode = .repeat
         desc.tAddressMode = .repeat
-        desc.maxAnisotropy = 16
+        desc.maxAnisotropy = MetalConfiguration.Environment.maxAnisotropy
         samplerState = device.makeSamplerState(descriptor: desc)
     }
 
@@ -82,6 +82,40 @@ extension BaseRenderer {
             return
         }
         updateRenderSnapshot(for: metalView)
+    }
+
+    func precompilePipelinesAsync(for geometry: GeometrySource) async throws {
+        guard let library = shaderLibrary,
+              let colorPixelFormat,
+              let vertex = library.makeFunction(name: geometry.shaderNames.vertex),
+              let fragment = library.makeFunction(name: geometry.shaderNames.fragment) else {
+            return
+        }
+        _ = try await pipelineManager.createPipelineAsync(
+            vertexFunction: vertex,
+            fragmentFunction: fragment,
+            vertexDescriptor: geometry.vertexDescriptor,
+            colorPixelFormat: colorPixelFormat,
+            depthStencilPixelFormat: depthPixelFormat,
+            sampleCount: sceneSampleCount,
+            isBlendingEnabled: geometry.isBlendingEnabled
+        )
+        var unblended: [MTLFunction] = []
+        if let mask = depthFragment(for: geometry, library: library) {
+            unblended += [mask, fragment]
+        }
+        if let name = geometry.opaqueFragmentName, let opaque = library.makeFunction(name: name) {
+            unblended.append(opaque)
+        }
+        for function in unblended {
+            _ = try await pipelineManager.createPipelineAsync(
+                vertexFunction: vertex, fragmentFunction: function,
+                vertexDescriptor: geometry.vertexDescriptor,
+                colorPixelFormat: colorPixelFormat, depthStencilPixelFormat: depthPixelFormat,
+                sampleCount: sceneSampleCount
+            )
+        }
+        try Task.checkCancellation()
     }
 }
 
@@ -159,14 +193,6 @@ extension BaseRenderer: LightingControlling {
             let drawable = view.currentDrawable
             guard let drawable else { return nil }
             return (drawable, drawable.texture)
-        }
-    }
-
-    nonisolated func draw(drawable: MTLDrawable, renderPassDescriptor: MTLRenderPassDescriptor) {
-        guard let color = renderPassDescriptor.colorAttachments[0],
-              let target = color.resolveTexture ?? color.texture else { return }
-        submitFrame(size: CGSize(width: target.width, height: target.height), clearColor: color.clearColor) {
-            (drawable, target)
         }
     }
 }

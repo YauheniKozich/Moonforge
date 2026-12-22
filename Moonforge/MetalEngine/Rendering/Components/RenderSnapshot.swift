@@ -50,7 +50,7 @@ struct AlphaTestPipelines {
 
 // MARK: - RenderSnapshot
 
-/// Value type — безопасно копируется из Main thread в Metal thread.
+/// Value type snapshot built on @MainActor and shared with FrameRenderer.
 /// @unchecked Sendable: MTL-ресурсы потокобезопасны для чтения,
 /// но Swift Concurrency об этом не знает.
 struct RenderSnapshot: @unchecked Sendable {
