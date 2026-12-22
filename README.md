@@ -2,9 +2,20 @@
 
 Интерактивная 3D-сцена для iOS на **Metal, MetalFX, SwiftUI и Swift 6**. По умолчанию открывается модель Sorceress из USDZ. Камера вращается вокруг модели, а расстояние до неё плавно меняется жестом масштабирования.
 
-<img src="docs/moonforge-simulator.jpg" width="300" alt="Модель Sorceress на фоне каменных арок в сцене Moonforge" />
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/moonforge-portrait.gif" width="240" alt="Moonforge — портретный режим на iPhone 12" /><br />
+      <sub>Портретный режим · <a href="docs/moonforge-portrait.mp4">полное видео (MP4, 3.6 МБ)</a></sub>
+    </td>
+    <td align="center">
+      <img src="docs/moonforge-landscape.gif" width="440" alt="Moonforge — альбомный режим на iPhone 12" /><br />
+      <sub>Альбомный режим · <a href="docs/moonforge-landscape.mp4">полное видео (MP4, 2.6 МБ)</a></sub>
+    </td>
+  </tr>
+</table>
 
-*Кадр из приложения на симуляторе iPhone 18 Pro.*
+*Записи работы приложения на физическом **iPhone 12** (EDR HDR, дождь, лужи на постаменте, капли с плаща и управление углом Луны).*
 
 [Быстрый старт](#быстрый-старт) · [Оптимизация под iPhone 12](#оптимизация-под-iphone-12) · [Архитектура](#архитектура) · [Debug-панель](#debug-панель) · [Сборка и запуск](#сборка-и-запуск)
 
