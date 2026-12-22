@@ -235,7 +235,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         applyGeometry(geometry)
     }
 
-    private func applyGeometry(_ geometry: GeometrySource) {
+    private func applyGeometry(_ geometry: GeometrySource, named name: String? = nil) {
         geometryRequestID &+= 1
         geometrySwitchError = nil
         do {
@@ -278,12 +278,9 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
             renderState.alphaTestPipelines = alphaTestPipelines
             renderState.currentDepthStencil = depth
             renderState.didLogResourcesNotReady = false
-            currentGeometryKey = nil
-            cameraComponent.reset(distance: geometry.preferredCameraDistance)
-            zoom = CameraZoomSmoother()
-            needsSnapshotRebuild = true
+            currentGeometryKey = name
             modelLoadStatus = (geometry as? ModelIOGeometry)?.loadStatus ?? .notApplicable
-            refreshSnapshotIfPossible()
+            resetCamera()
         } catch {
             reportGeometryFailure(error)
         }
@@ -297,9 +294,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         modelLoadStatus = .loading
         do {
             let geometry = try geometryRegistry.make(name, device: device)
-            applyGeometry(geometry)
-            guard geometrySwitchError == nil else { return }
-            currentGeometryKey = name
+            applyGeometry(geometry, named: name)
         } catch {
             reportGeometryFailure(error)
         }
@@ -354,10 +349,10 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         guard requestID == geometryRequestID, !isCleaned,
               lifecycleGeneration.withLock({ $0 }) == generation else { throw CancellationError() }
         isGeometryLoading = false
-        applyGeometry(geometry)
+        applyGeometry(geometry, named: name)
+        let error = geometrySwitchError
         notifyLoadingStateChanged()
-        if let error = geometrySwitchError { throw error }
-        currentGeometryKey = name
+        if let error { throw error }
     }
 
     func didCleanup() {}
@@ -410,8 +405,10 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
         refreshSnapshotIfPossible()
     }
 
+    var initialCameraPanY: Float { 0 }
+
     func resetCamera() {
-        cameraComponent.reset(distance: renderState.currentGeometry?.preferredCameraDistance)
+        cameraComponent.reset(distance: renderState.currentGeometry?.preferredCameraDistance, panY: initialCameraPanY)
         zoom = CameraZoomSmoother()
         needsSnapshotRebuild = true
         refreshSnapshotIfPossible()

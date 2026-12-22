@@ -134,12 +134,13 @@ final class CameraComponent: Sendable {
     }
 
     /// Сбросить камеру
-    func reset(distance: Float? = nil) {
+    func reset(distance: Float? = nil, panY: Float = 0) {
         stateLock.withLock { state in
             let requestedDistance = distance ?? MetalConfiguration.Geometry.cameraDistance
             guard requestedDistance.isFinite else { return }
             state = Self.constrained(CameraState(
                 distance: max(minDistance, min(maxDistance, requestedDistance)),
+                pan: SIMD2(0, panY),
                 minimumHeight: state.minimumHeight
             ), maxPitch: maxPitch)
         }
