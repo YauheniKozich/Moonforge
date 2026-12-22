@@ -29,26 +29,27 @@
 
 ### Рендеринг и пост-обработка
 - **Масштабирование рендера + MetalFX Spatial Upscaling**: основной HDR-проход (с MSAA 4× при поддержке устройства) рендерится с коэффициентом `renderScale = 0.75` ([MetalConfiguration](Moonforge/MetalEngine/Core/MetalConfiguration.swift)), после чего при поддержке устройства (`MTLFXSpatialScalerDescriptor.supportsDevice`) восстанавливается до полного разрешения drawable через `MTLFXSpatialScaler` в [BloomPostProcessor](Moonforge/MetalEngine/Rendering/BloomPostProcessor.swift). Самому `MTKView` не выделяются MSAA и depth-буферы (`sampleCount = 1`, `depthStencilPixelFormat = .invalid`), так как композит выводится напрямую в drawable.
-- **Сохранение Apple Silicon TBDR HSR (Hidden Surface Removal)**: в [ModelIOGeometryMaterials](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryMaterials.swift) определяется непрозрачность текстуры базового цвета (`isBaseColorTextureOpaque`). Непрозрачные части сетки рисуются отдельным шейдером `fragment_model_opaque` без `discard_fragment()` и с отсечением нелицевых граней (`.back`) в [GeometryDrawEncoder](Moonforge/MetalEngine/Rendering/Components/GeometryDrawEncoder.swift).
+- **Сохранение Apple Silicon TBDR HSR (Hidden Surface Removal) и отсечение геометрии**: в [ModelIOGeometryMaterials](Moonforge/MetalEngine/Resources/Meshes/ModelIOGeometryMaterials.swift) определяется непрозрачность текстуры базового цвета (`isBaseColorTextureOpaque`). Непрозрачные части сетки рисуются отдельным шейдером `fragment_model_opaque` без `discard_fragment()` и с отсечением нелицевых граней (`.back`) в [GeometryDrawEncoder](Moonforge/MetalEngine/Rendering/Components/GeometryDrawEncoder.swift). Сабмеши модели также проходят CPU frustum culling по локальному AABB (`SubmeshBounds`) до кодирования draw calls.
+- **Порядок проходов и жизненный цикл командных буферов**: в [FrameRenderer](Moonforge/MetalEngine/Rendering/FrameRenderer.swift) небо рисуется после непрозрачной геометрии (`drawBackground` → `drawOpaque` → `drawSky` → `drawTransparent` → `drawOverlays`), чтобы отсечь закрытые пиксели неба ранним Z-тестом. При недоступности drawable командный буфер не отправляется на GPU впустую (если не обновлялись тени).
 - **Предварительный depth-проход для alpha-tested геометрии**: для сабмешей с альфа-каналом в базовой текстуре выполняется предварительный проход глубины `fragment_model_depth` (`colorAttachments[0].writeMask = []`), уменьшающий overdraw на основном цветном проходе.
 - **Кэширование карт теней и глубины дождя**: `GothicEnvironment` хранит `shadowCache` по ключу `RenderSnapshot.ShadowKey` (`geometryID`, `rotation`, `texturesEnabled`). Вращение и масштабирование камеры больше не вызывают перерисовку карты теней (`2048×2048`) и depth-карты дождя (`1024×1024`) на каждом кадре.
 - **Разделение проходов окружения и запекание на GPU**: при инициализации [GothicEnvironment](Moonforge/MetalEngine/Rendering/GothicEnvironment.swift) compute-ядра `generate_stone_noise` и `bake_environment_cubemap` заранее запекают 2D-шум камня и cubemap окружения. Каменная геометрия разделена на `fragment_stone_wall` и `fragment_stone_floor`, чтобы стены не выполняли вычисления луж и ряби.
 
 ### Шейдеры и загрузка ресурсов
-- **FP16 (`half`) и перенос вычислений на CPU**: фрагментные шейдеры сцены, материалов, освещения, тумана и дождя переведены на `half`-точность (`half3`/`half4`, `texture2d<half>`). Мерцание фонарей (`lanternIntensities`) вычисляется на CPU один раз на кадр в `MetalConfiguration.Lighting.shaderParameters(time:)`. Анизотропия сэмплера снижена с `16` до `4`.
+- **FP16 (`half`) и перенос вычислений на CPU**: фрагментные шейдеры сцены, материалов (`SceneMaterials.h`), освещения, тумана и дождя используют `half`-точность (`half3`/`half4`, `texture2d<half>`), цикл по фонарям отсекает источники дальше `3 м` (`distSq > 9.0`), а рябь/подтёки дождя на модели ограничиваются по дистанции. Мерцание фонарей (`lanternIntensities`) вычисляется на CPU один раз на кадр. Анизотропия сэмплера снижена с `16` до `4`.
 - **Прямое чтение USDZ через memory-mapping**: [USDZArchiveReader](Moonforge/MetalEngine/Resources/Meshes/USDZArchiveReader.swift) читает несжатые записи USDZ через `Data(contentsOf:options:.mappedIfSafe)` и передаёт текстуры в `MTKTextureLoader` напрямую вместо `MDLAsset.loadTextures()`, избегая лишних копирований и ошибок декодера CoreVideo (`err -6680`).
-- **Бюджеты GPU-памяти в кэшах**: [LRUCache](Moonforge/MetalEngine/Utilities/Data/LRUCache.swift) поддерживает лимит по суммарному объёму в байтах (`maxTotalCost`), а [MetalResourceMemory](Moonforge/MetalEngine/Utilities/Data/MetalResourceMemory.swift) вычисляет размер буферов и текстур (через `allocatedSize` или расчёт по формату/мипмапам). Кэш текстур ограничен `64 MiB`, кэш геометрии — `16` записями и `128 MiB`.
+- **Бюджеты GPU-памяти и реакция на нехватку памяти**: [LRUCache](Moonforge/MetalEngine/Utilities/Data/LRUCache.swift) поддерживает лимит по суммарному объёму в байтах (`maxTotalCost`), а [MetalResourceMemory](Moonforge/MetalEngine/Utilities/Data/MetalResourceMemory.swift) вычисляет размер буферов и текстур. Кэш текстур ограничен `64 MiB`, кэш геометрии — `16` записями и `128 MiB`; оба кэша очищаются при `didReceiveMemoryWarningNotification`.
 
 ### Профилирование на iPhone 12 (Xcode Metal Debugger)
-Замеры счётчиков GPU для основного прохода `Command 58 - RenderEncoder - MTLCommandBuffer 1` на текущей оптимизированной версии (два кадра с разным ракурсом):
+Замеры счётчиков GPU для основного прохода `Command 58 - RenderEncoder - MTLCommandBuffer 1` на **iPhone 12**:
 
-| Метрика | Замер 1 | Замер 2 |
-| --- | --- | --- |
-| Potential Hotspots / Bottlenecks | `No potential bottlenecks detected` | `Primitive culling is high - 53.05%` (рекомендация: `Consider occlusion culling`) |
-| GPU Time (Draw / Encoder) | `2.52 ms` / `8.09 ms` | `3.11 ms` / `8.53 ms` |
-| Bytes Read From Device Memory | `64.23 MiB` | `68.36 MiB` |
-| Bytes Written To Device Memory | `10.29 MiB` | `10.54 MiB` |
-| ALU Limiter / F32 / F16 Utilization | `84.44%` / `60.31%` / `16.46%` | `85.41%` / `61.18%` / `16.76%` |
+| Метрика | Базовый (ракурс 1) | Базовый (ракурс 2) | После FP16-оптимизации шейдеров (ракурс 2) |
+| --- | --- | --- | --- |
+| Potential Hotspots / Bottlenecks | `No potential bottlenecks detected` | `Primitive culling is high - 53.05%` | `Primitive culling is high - 53.82%` |
+| GPU Time (Draw / Encoder) | `2.52 ms` / `8.09 ms` | `3.11 ms` / `8.53 ms` | `2.79 ms` / `7.46 ms` |
+| Bytes Read / Written | `64.23` / `10.29 MiB` | `68.36` / `10.54 MiB` | `70.68` / `10.60 MiB` |
+| ALU Limiter | `84.44%` | `85.41%` | `83.30%` |
+| F32 / F16 Utilization | `60.31%` / `16.46%` | `61.18%` / `16.76%` | `51.89%` / `21.86%` |
 
 ## Требования
 
@@ -105,8 +106,11 @@ Moonforge/
 │   ├── Rendering/
 │   │   ├── Components/
 │   │   ├── BaseRenderer.swift
+│   │   ├── BaseRenderer+Extensions.swift
 │   │   ├── BloomPostProcessor.swift
 │   │   ├── FrameRenderer.swift
+│   │   ├── GothicEnvironment.swift
+│   │   ├── GothicEnvironment+Setup.swift
 │   │   ├── CameraZoomSmoother.swift
 │   │   ├── StoneMeshBuilder.swift
 │   │   └── …
@@ -294,16 +298,15 @@ Moonforge/
 
 ## Проверенная среда и результаты
 
-Последний зафиксированный полный прогон автотестов и линтера — **19 декабря 2026 года** (до ветки оптимизации под iPhone 12). Использовались Xcode 27.3 (27C47), компилятор Swift 6.4.4 и симулятор iPhone 18 Pro с iOS 27.3:
+Последняя локальная проверка — **22 декабря 2026 года**. Использовались Xcode 27.3, симулятор `iPhone 17` с `iOS 27.3` и физическое устройство **iPhone 12** (профилирование в Xcode Metal Debugger):
 
 | Проверка | Результат |
 | --- | --- |
-| Сборка приложения для симулятора | Debug и Release успешно собраны |
-| Swift Testing, Debug | 158 из 158 тестов в 15 наборах, без пропусков |
-| Swift Testing, Debug с Thread Sanitizer | 158 из 158 тестов, без пропусков и сообщений о гонках данных |
-| SwiftLint 0.65.1, строгий режим без кэша | 87 Swift-файлов, 0 нарушений |
+| Swift Testing, Debug (`iPhone 17, OS 27.3`) | 171 из 171 тестов в 17 наборах пройдены, без пропусков |
+| Swift Testing, Debug с Thread Sanitizer | 171 из 171 тестов в 17 наборах пройдены, без гонок данных |
+| SwiftLint, строгий режим без кэша | 94 Swift-файла, 0 нарушений |
 
-После внесения оптимизаций под **iPhone 12** проведено профилирование в Xcode Metal Debugger на физическом устройстве (результаты приведены в разделе [Оптимизация под iPhone 12](#оптимизация-под-iphone-12)), а также добавлены тесты в `USDZLoadingTests`, `TextureCacheTests`, `LRUCacheTests` и `SnapshotBuilderTests`. Полный повторный прогон `MoonforgeTests` и `swiftlint` после этих правок необходимо выполнить локально перед коммитом.
+Финальный замер GPU-счётчиков на **iPhone 12** после правок Этапов 3–4 (порядок `drawSky`, `FrustumCuller`, lifecycle `MTLCommandBuffer`) остаётся выполнить на устройстве.
 
 ## Тестирование
 
@@ -318,7 +321,8 @@ Moonforge/
 | [TextureCacheTests](MoonforgeTests/MetalEngine/Resources/TextureCacheTests.swift) | Лимит по количеству и бюджету GPU-памяти в байтах |
 | [USDZLoadingTests](MoonforgeTests/MetalEngine/Resources/USDZLoadingTests.swift) | Извлечение и разбор встроенных ресурсов USDZ через `USDZArchiveReader` |
 | [LRUCacheTests](MoonforgeTests/MetalEngine/Utilities/LRUCacheTests.swift) | Вытеснение по ёмкости и по суммарной стоимости (`maxTotalCost`) |
-| [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) | Матрицы, соответствие структур Swift и Metal, `ShadowKey`, непрозрачность текстур, Bloom, дождь и рябь |
+| [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) | Матрицы, соответствие структур Swift и Metal, `ShadowKey`, непрозрачность текстур |
+| [BloomAndEnvironmentTests](MoonforgeTests/MetalEngine/Rendering/BloomAndEnvironmentTests.swift) | Bloom-пирамида, MetalFX-совместимость, `FrameRenderer`, дождь и рябь |
 | [RenderTimingComponentTests](MoonforgeTests/MetalEngine/Rendering/RenderTimingComponentTests.swift) | Ограничение времени кадра, интервалы обновления FPS и сброс таймера |
 
 ## Сборка и запуск

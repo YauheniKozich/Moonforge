@@ -5,9 +5,12 @@
 //  Created by Yauheni Kozich on 21.03.26.
 //
 
-@preconcurrency import Metal
 import Foundation
+@preconcurrency import Metal
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - Texture Cache Implementation
 
@@ -17,6 +20,7 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
     typealias Value = MTLTexture
 
     private let cache: LRUCache<Key, Value>
+    private nonisolated(unsafe) var memoryWarningObserver: (any NSObjectProtocol)?
 
     // Statistics
     private let statsLock = OSAllocatedUnfairLock<State>(initialState: State())
@@ -34,6 +38,21 @@ final class TextureCache: TextureCaching, @unchecked Sendable {
     ///   - maxTotalCostBytes: Optional maximum total GPU bytes across cached textures
     init(capacity: Int, maxTotalCostBytes: Int? = nil) {
         self.cache = LRUCache(capacity: capacity, maxTotalCost: maxTotalCostBytes)
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.clear()
+        }
+        #endif
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
     }
 
     // MARK: - TextureCaching Protocol

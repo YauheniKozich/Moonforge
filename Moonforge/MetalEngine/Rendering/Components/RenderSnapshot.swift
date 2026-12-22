@@ -30,6 +30,7 @@ struct SubmeshSnapshot {
     let roughness: Float
     let metallic: Float
     let sortCenter: SIMD3<Float>
+    let bounds: SubmeshBounds?
 }
 
 struct ShadowVertexLayout: Hashable, Sendable {

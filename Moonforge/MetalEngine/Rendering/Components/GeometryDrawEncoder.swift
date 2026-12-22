@@ -59,6 +59,38 @@ enum TransparentSubmeshSorter {
     }
 }
 
+private struct FrustumCuller {
+    private let planes: [SIMD4<Float>]
+
+    init(modelViewProjection mvp: simd_float4x4) {
+        let row0 = SIMD4<Float>(mvp[0].x, mvp[1].x, mvp[2].x, mvp[3].x)
+        let row1 = SIMD4<Float>(mvp[0].y, mvp[1].y, mvp[2].y, mvp[3].y)
+        let row2 = SIMD4<Float>(mvp[0].z, mvp[1].z, mvp[2].z, mvp[3].z)
+        let row3 = SIMD4<Float>(mvp[0].w, mvp[1].w, mvp[2].w, mvp[3].w)
+        planes = [
+            row3 + row0, // Left
+            row3 - row0, // Right
+            row3 + row1, // Bottom
+            row3 - row1, // Top
+            row2,        // Near (Metal [0, 1])
+            row3 - row2  // Far
+        ]
+    }
+
+    func intersects(_ bounds: SubmeshBounds?) -> Bool {
+        guard let bounds else { return true }
+        for plane in planes {
+            let normal = SIMD3<Float>(plane.x, plane.y, plane.z)
+            let projectedCenter = simd_dot(bounds.center, normal)
+            let projectedRadius = simd_dot(bounds.halfExtents, simd_abs(normal))
+            if projectedCenter + projectedRadius + plane.w < 0 {
+                return false
+            }
+        }
+        return true
+    }
+}
+
 enum GeometryDrawEncoder {
     static func drawDepth(snapshot: RenderSnapshot, to encoder: MTLRenderCommandEncoder) {
         guard let pipeline = snapshot.alphaTestPipelines?.depth, let sampler = snapshot.sampler else { return }
@@ -67,13 +99,16 @@ enum GeometryDrawEncoder {
         encoder.setFragmentSamplerState(sampler, index: 0)
         var uniforms = snapshot.uniforms
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<Uniforms>.stride, index: BufferIndex.uniforms)
+        let frustum = FrustumCuller(
+            modelViewProjection: uniforms.projectionMatrix * uniforms.viewMatrix * uniforms.modelMatrix
+        )
 
         // Bias only the preliminary depth away from the camera. The original .less
         // test then resolves coplanar surfaces in draw order and writes unbiased depth.
         encoder.setDepthBias(2, slopeScale: 0, clamp: 0)
         for submesh in snapshot.submeshes where submesh.primitiveType == .triangle
             && submesh.useBaseColorTexture && !submesh.isBaseColorTextureOpaque
-            && submesh.baseColorTexture != nil {
+            && submesh.baseColorTexture != nil && frustum.intersects(submesh.bounds) {
             drawSubmesh(submesh, alphaPass: 1, materialFallback: nil, to: encoder)
         }
         encoder.setDepthBias(0, slopeScale: 0, clamp: 0)
@@ -85,26 +120,57 @@ enum GeometryDrawEncoder {
         materialFallback: MTLTexture,
         transparentDepthStencil: MTLDepthStencilState?
     ) {
+        drawOpaque(snapshot: snapshot, to: encoder, materialFallback: materialFallback)
+        drawTransparent(
+            snapshot: snapshot,
+            to: encoder,
+            materialFallback: materialFallback,
+            transparentDepthStencil: transparentDepthStencil
+        )
+    }
+
+    static func drawOpaque(
+        snapshot: RenderSnapshot,
+        to encoder: MTLRenderCommandEncoder,
+        materialFallback: MTLTexture
+    ) {
         if !snapshot.submeshes.isEmpty {
-            drawSubmeshes(snapshot, to: encoder, materialFallback: materialFallback,
-                          transparentDepthStencil: transparentDepthStencil)
+            drawOpaqueSubmeshes(snapshot, to: encoder, materialFallback: materialFallback)
         } else {
             drawProceduralGeometry(to: encoder, snapshot: snapshot)
         }
     }
 
-    private static func drawSubmeshes(
-        _ snapshot: RenderSnapshot,
+    static func drawTransparent(
+        snapshot: RenderSnapshot,
         to encoder: MTLRenderCommandEncoder,
         materialFallback: MTLTexture,
         transparentDepthStencil: MTLDepthStencilState?
     ) {
-        let submeshes = snapshot.submeshes
+        guard !snapshot.submeshes.isEmpty else { return }
+        drawTransparentSubmeshes(
+            snapshot,
+            to: encoder,
+            materialFallback: materialFallback,
+            transparentDepthStencil: transparentDepthStencil
+        )
+    }
+
+    private static func drawOpaqueSubmeshes(
+        _ snapshot: RenderSnapshot,
+        to encoder: MTLRenderCommandEncoder,
+        materialFallback: MTLTexture
+    ) {
+        let frustum = FrustumCuller(
+            modelViewProjection: snapshot.uniforms.projectionMatrix
+                * snapshot.uniforms.viewMatrix
+                * snapshot.uniforms.modelMatrix
+        )
         // The alpha test admits only fully opaque texels. Keep blending for the sorted pass.
         let maskedPipeline = snapshot.alphaTestPipelines?.color ?? snapshot.pipeline
         encoder.setRenderPipelineState(maskedPipeline)
         var usingOpaquePipeline = false
-        for submesh in submeshes {
+        for submesh in snapshot.submeshes where frustum.intersects(submesh.bounds) {
             let hasActiveBaseColorTexture = submesh.useBaseColorTexture
                 && (submesh.baseColorTexture?.width ?? 0) > 0
             let colorPass = SubmeshColorPass.classify(
@@ -127,15 +193,28 @@ enum GeometryDrawEncoder {
                 drawSubmesh(submesh, alphaPass: 1, materialFallback: materialFallback, to: encoder)
             }
         }
-
-        encoder.setRenderPipelineState(snapshot.pipeline)
         if usingOpaquePipeline {
             encoder.setCullMode(.none)
         }
+    }
+
+    private static func drawTransparentSubmeshes(
+        _ snapshot: RenderSnapshot,
+        to encoder: MTLRenderCommandEncoder,
+        materialFallback: MTLTexture,
+        transparentDepthStencil: MTLDepthStencilState?
+    ) {
+        let submeshes = snapshot.submeshes
+        let frustum = FrustumCuller(
+            modelViewProjection: snapshot.uniforms.projectionMatrix
+                * snapshot.uniforms.viewMatrix
+                * snapshot.uniforms.modelMatrix
+        )
         let modelView = snapshot.uniforms.viewMatrix * snapshot.uniforms.modelMatrix
         let transparentSubmeshes = TransparentSubmeshSorter.sortedKeys(
             for: submeshes,
             shouldInclude: { submesh in
+                guard frustum.intersects(submesh.bounds) else { return false }
                 let hasActiveBaseColorTexture = submesh.useBaseColorTexture
                     && (submesh.baseColorTexture?.width ?? 0) > 0
                 return SubmeshColorPass.classify(
@@ -149,6 +228,8 @@ enum GeometryDrawEncoder {
             }
         )
         guard !transparentSubmeshes.isEmpty else { return }
+        encoder.setRenderPipelineState(snapshot.pipeline)
+        encoder.setCullMode(.none)
         encoder.setDepthStencilState(transparentDepthStencil)
         for entry in transparentSubmeshes {
             drawSubmesh(submeshes[entry.index], alphaPass: 2, materialFallback: materialFallback, to: encoder)

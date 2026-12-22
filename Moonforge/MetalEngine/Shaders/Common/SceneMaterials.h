@@ -53,13 +53,9 @@ inline float directSurfaceSpecNoL(half noL, float noH, float nxhSq, DirectSurfac
 
 inline void accumulateLayeredLight(SurfaceMaterial material, DirectSurfaceLayer base,
                                    DirectSurfaceLayer coat, bool evaluateCoat,
-                                   float3 baseNormal, float3 coatNormal,
-                                   float3 v, float3 l, half3 radiance,
+                                   half3 baseN, half3 coatN,
+                                   half3 vh, half3 lh, half3 radiance,
                                    thread half3& color, thread half3& coatColor) {
-    half3 baseN = half3(baseNormal);
-    half3 coatN = half3(coatNormal);
-    half3 vh = half3(v);
-    half3 lh = half3(l);
     half noL = saturate(dot(baseN, lh));
     half coatNoL = evaluateCoat ? saturate(dot(coatN, lh)) : 0.0h;
     bool lightBase = noL > 0.0h && base.noV > 0.0h;
@@ -73,45 +69,42 @@ inline void accumulateLayeredLight(SurfaceMaterial material, DirectSurfaceLayer 
     half voH = saturate(dot(vh, hh));
 
     if (lightBase) {
-        float noH = saturate(dot(baseNormal, float3(hh)));
-        float3 nxh = cross(baseNormal, float3(hh));
-        half specNoL = half(directSurfaceSpecNoL(noL, noH, dot(nxh, nxh), base));
+        half noH = saturate(dot(baseN, hh));
+        half3 nxh = cross(baseN, hh);
+        half specNoL = half(directSurfaceSpecNoL(noL, float(noH), float(dot(nxh, nxh)), base));
         half3 fresnel = surfaceFresnel(base.f0, voH);
         half3 diffuse = (1.0h - fresnel) * (1.0h - material.metallic) * material.baseColor * (noL * half(M_1_PI_F));
         color += (diffuse + fresnel * specNoL) * radiance;
     }
     if (lightCoat) {
-        float noH = saturate(dot(coatNormal, float3(hh)));
-        float3 nxh = cross(coatNormal, float3(hh));
-        half specNoL = half(directSurfaceSpecNoL(coatNoL, noH, dot(nxh, nxh), coat));
+        half noH = saturate(dot(coatN, hh));
+        half3 nxh = cross(coatN, hh);
+        half specNoL = half(directSurfaceSpecNoL(coatNoL, float(noH), float(dot(nxh, nxh)), coat));
         coatColor += surfaceFresnel(coat.f0, voH) * specNoL * radiance;
     }
 }
 
 inline void accumulateSharedLight(SurfaceMaterial material, DirectSurfaceLayer base,
-                                  DirectSurfaceLayer coat, bool hasCoat, float3 baseNormal,
-                                  float3 v, float3 l, half3 radiance,
+                                  DirectSurfaceLayer coat, bool hasCoat, half3 baseN,
+                                  half3 vh, half3 lh, half3 radiance,
                                   thread half3& color, thread half3& coatColor) {
-    half3 baseN = half3(baseNormal);
-    half3 vh = half3(v);
-    half3 lh = half3(l);
     half noL = saturate(dot(baseN, lh));
     if (noL <= 0.0h || base.noV <= 0.0h) return;
     half3 hv = lh + vh;
     half hlSq = dot(hv, hv);
     if (hlSq < 0.0001h) return;
     half3 hh = hv * rsqrt(hlSq);
-    float noH = saturate(dot(baseNormal, float3(hh)));
+    half noH = saturate(dot(baseN, hh));
     half voH = saturate(dot(vh, hh));
-    float3 nxh = cross(baseNormal, float3(hh));
-    float nxhSq = dot(nxh, nxh);
+    half3 nxh = cross(baseN, hh);
+    float nxhSq = float(dot(nxh, nxh));
     half3 baseF = surfaceFresnel(base.f0, voH);
     half3 diff = (1.0h - baseF) * (1.0h - material.metallic) * material.baseColor * (noL * half(M_1_PI_F));
-    half specNoL = half(directSurfaceSpecNoL(noL, noH, nxhSq, base));
+    half specNoL = half(directSurfaceSpecNoL(noL, float(noH), nxhSq, base));
     color += (diff + baseF * specNoL) * radiance;
     if (hasCoat) {
         half3 cF = surfaceFresnel(coat.f0, voH);
-        half cSpecNoL = half(directSurfaceSpecNoL(noL, noH, nxhSq, coat));
+        half cSpecNoL = half(directSurfaceSpecNoL(noL, float(noH), nxhSq, coat));
         coatColor += cF * cSpecNoL * radiance;
     }
 }
@@ -124,8 +117,11 @@ inline half3 shadeSurfaceWithCoat(SurfaceMaterial material, half coatF0, half co
                                   texturecube<half> envCube,
                                   constant MoonParameters& moon,
                                   constant SceneLightingParameters& lighting) {
+    half3 nh = half3(n);
+    half3 coatNH = half3(coatN);
+    half3 vh = half3(v);
     half3 f0 = surfaceF0(material);
-    half noV = half(saturate(dot(n, v)));
+    half noV = saturate(dot(nh, vh));
     half roughness = clamp(material.roughness, 0.06h, 1.0h);
     half3 grazingReflectance = max(half3(1.0h - roughness), f0);
     half oneMinusNoV = 1.0h - noV;
@@ -133,27 +129,28 @@ inline half3 shadeSurfaceWithCoat(SurfaceMaterial material, half coatF0, half co
     half3 viewFresnel = f0 + (grazingReflectance - f0) * (sqNoV * sqNoV * oneMinusNoV);
 
     float maxMip = envCube.get_width() > 0 ? float(envCube.get_num_mip_levels() - 1) : 0.0;
-    float3 reflected = reflect(-v, n);
-    half3 reflectedLight = sampleSceneEnvironmentCube(envCube, reflected, float(roughness) * maxMip);
+    half3 reflected = reflect(-vh, nh);
+    half3 reflectedLight = sampleSceneEnvironmentCube(envCube, float3(reflected), float(roughness) * maxMip);
     half3 diffuseEnvironment = sampleSceneEnvironmentCube(envCube, n, maxMip * 0.85);
-    half3 indirect = mix(half3(lighting.hemisphereBottomColor.rgb), half3(lighting.hemisphereTopColor.rgb), half(n.y * 0.5 + 0.5));
+    half3 indirect = mix(half3(lighting.hemisphereBottomColor.rgb), half3(lighting.hemisphereTopColor.rgb), nh.y * 0.5h + 0.5h);
     half3 diffuseWeight = (1.0h - viewFresnel) * (1.0h - material.metallic);
     half3 color = diffuseWeight * material.baseColor * (indirect + diffuseEnvironment) + reflectedLight * viewFresnel;
 
     half3 coatColor = half3(0.0h);
     bool hasCoat = coatF0 > 0.0h;
-    half coatNoV = sharedNormal ? noV : half(saturate(dot(coatN, v)));
+    half coatNoV = sharedNormal ? noV : saturate(dot(coatNH, vh));
     half coatRough = clamp(coatRoughness, 0.06h, 1.0h);
     half3 coatF0Vec = half3(coatF0);
 
-    float3 moonDir = moon.direction.xyz;
+    half3 moonDir = half3(moon.direction.xyz);
     half3 moonRad = half3(lighting.moonLightColorIntensity.rgb * lighting.moonLightColorIntensity.w) * moonVisibility;
-    float3 fillDir = lighting.fillLightDirection.xyz;
+    half3 fillDir = half3(lighting.fillLightDirection.xyz);
     half3 fillRad = half3(lighting.fillLightColor.rgb);
     float lampY = lighting.lanternPositionAndAttenuation.x;
     float lampZ = lighting.lanternPositionAndAttenuation.y;
-    float attenuation = lighting.lanternPositionAndAttenuation.z;
+    half attenuation = half(lighting.lanternPositionAndAttenuation.z);
     half3 lanternBase = half3(lighting.lanternColor.rgb * M_PI_F);
+    constexpr float maxLanternDistSq = 9.0f;
 
     if (sharedNormal) {
         // Shared normal: evaluate half-vector and dot products once per light for both base and coat.
@@ -161,30 +158,34 @@ inline half3 shadeSurfaceWithCoat(SurfaceMaterial material, half coatF0, half co
         DirectSurfaceLayer coat = hasCoat
             ? makeDirectSurfaceLayer(noV, float(coatRough), coatF0Vec)
             : DirectSurfaceLayer{0.0, 0.0h, 0.0h, 0.0h, coatF0Vec};
-        accumulateSharedLight(material, base, coat, hasCoat, n, v, moonDir, moonRad, color, coatColor);
-        accumulateSharedLight(material, base, coat, false, n, v, fillDir, fillRad, color, coatColor);
+        accumulateSharedLight(material, base, coat, hasCoat, nh, vh, moonDir, moonRad, color, coatColor);
+        accumulateSharedLight(material, base, coat, false, nh, vh, fillDir, fillRad, color, coatColor);
         for (int lamp = 0; lamp < 4; ++lamp) {
             float3 delta = float3(lighting.lanternPositionsX[lamp], lampY, lampZ) - world;
-            float distSq = max(dot(delta, delta), 1e-6);
+            float distSq = dot(delta, delta);
+            if (distSq > maxLanternDistSq) continue;
+            distSq = max(distSq, 1e-6f);
             float invDist = rsqrt(distSq);
-            float dist = distSq * invDist;
-            half3 radiance = lanternBase * half(exp2(-dist * attenuation * 1.442695f) * lighting.lanternIntensities[lamp]);
-            accumulateSharedLight(material, base, coat, hasCoat, n, v, delta * invDist, radiance, color, coatColor);
+            half dist = half(distSq * invDist);
+            half3 radiance = lanternBase * (exp2(-dist * attenuation * 1.442695h) * half(lighting.lanternIntensities[lamp]));
+            accumulateSharedLight(material, base, coat, hasCoat, nh, vh, half3(delta * invDist), radiance, color, coatColor);
         }
     } else {
         DirectSurfaceLayer base = makeDirectSurfaceLayer(noV, float(roughness), f0);
         DirectSurfaceLayer coat = hasCoat
             ? makeDirectSurfaceLayer(coatNoV, float(coatRough), coatF0Vec)
             : DirectSurfaceLayer{0.0, 0.0h, 0.0h, 0.0h, coatF0Vec};
-        accumulateLayeredLight(material, base, coat, hasCoat, n, coatN, v, moonDir, moonRad, color, coatColor);
-        accumulateLayeredLight(material, base, coat, false, n, coatN, v, fillDir, fillRad, color, coatColor);
+        accumulateLayeredLight(material, base, coat, hasCoat, nh, coatNH, vh, moonDir, moonRad, color, coatColor);
+        accumulateLayeredLight(material, base, coat, false, nh, coatNH, vh, fillDir, fillRad, color, coatColor);
         for (int lamp = 0; lamp < 4; ++lamp) {
             float3 delta = float3(lighting.lanternPositionsX[lamp], lampY, lampZ) - world;
-            float distSq = max(dot(delta, delta), 1e-6);
+            float distSq = dot(delta, delta);
+            if (distSq > maxLanternDistSq) continue;
+            distSq = max(distSq, 1e-6f);
             float invDist = rsqrt(distSq);
-            float dist = distSq * invDist;
-            half3 radiance = lanternBase * half(exp2(-dist * attenuation * 1.442695f) * lighting.lanternIntensities[lamp]);
-            accumulateLayeredLight(material, base, coat, hasCoat, n, coatN, v, delta * invDist, radiance, color, coatColor);
+            half dist = half(distSq * invDist);
+            half3 radiance = lanternBase * (exp2(-dist * attenuation * 1.442695h) * half(lighting.lanternIntensities[lamp]));
+            accumulateLayeredLight(material, base, coat, hasCoat, nh, coatNH, vh, half3(delta * invDist), radiance, color, coatColor);
         }
     }
 
@@ -195,7 +196,7 @@ inline half3 shadeSurfaceWithCoat(SurfaceMaterial material, half coatF0, half co
         half3 coatViewFresnel = coatF0Vec + (coatGrazing - coatF0Vec) * (omsq * omsq * om);
         half3 coatReflectedLight = sharedNormal
             ? reflectedLight
-            : sampleSceneEnvironmentCube(envCube, reflect(-v, coatN), float(coatRough) * maxMip);
+            : sampleSceneEnvironmentCube(envCube, float3(reflect(-vh, coatNH)), float(coatRough) * maxMip);
         half3 coatFresnel = surfaceFresnel(coatF0Vec, coatNoV);
         color = color * (1.0h - coatFresnel) + coatReflectedLight * coatViewFresnel + coatColor;
     }

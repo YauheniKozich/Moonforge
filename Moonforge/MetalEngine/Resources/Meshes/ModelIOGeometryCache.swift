@@ -8,6 +8,9 @@
 import Metal
 import MetalKit
 import ModelIO
+#if canImport(UIKit)
+import UIKit
+#endif
 
 // MARK: - ModelIO Geometry Cache
 
@@ -51,6 +54,7 @@ final class ModelIOGeometryCache {
     private let cache: LRUCache<CacheKey, ModelIOGeometry>
     private let device: MTLDevice
     private let logger: MetalLogger?
+    nonisolated(unsafe) private var memoryWarningObserver: (any NSObjectProtocol)?
 
     init(
         device: MTLDevice,
@@ -61,6 +65,24 @@ final class ModelIOGeometryCache {
         self.device = device
         self.cache = LRUCache(capacity: capacity, maxTotalCost: maxTotalCostBytes)
         self.logger = logger
+        #if canImport(UIKit)
+        memoryWarningObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cache.removeAll()
+                self?.logger?.log("Cleared geometry cache on memory warning", level: .info)
+            }
+        }
+        #endif
+    }
+
+    deinit {
+        if let memoryWarningObserver {
+            NotificationCenter.default.removeObserver(memoryWarningObserver)
+        }
     }
 
     var count: Int {

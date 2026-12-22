@@ -154,7 +154,8 @@ struct SnapshotBuilder {
                 emissiveColor: submesh.emissiveColor,
                 roughness: submesh.roughness,
                 metallic: submesh.metallic,
-                sortCenter: submesh.sortCenter
+                sortCenter: submesh.sortCenter,
+                bounds: submesh.bounds
             )
         }
     }

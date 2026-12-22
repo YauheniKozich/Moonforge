@@ -189,6 +189,7 @@ final class ModelIOGeometry: GeometrySource {
                     context: context
                 )
 
+                let bounds = try submeshBounds(mesh: mdlMesh, submesh: mtkSubmesh)
                 let submesh = SubmeshGeometry(
                     vertexBuffer: vertexBufferInfo.buffer,
                     indexBuffer: indexBufferInfo.buffer,
@@ -206,7 +207,8 @@ final class ModelIOGeometry: GeometrySource {
                     metallic: materialData.metallic,
                     vertexBufferOffset: vertexBufferInfo.offset,
                     indexBufferOffset: indexBufferInfo.offset,
-                    sortCenter: try sortCenter(mesh: mdlMesh, submesh: mtkSubmesh),
+                    sortCenter: bounds?.center ?? .zero,
+                    bounds: bounds,
                     isBaseColorTextureOpaque: materialData.isBaseColorTextureOpaque
                 )
                 createdSubmeshes.append(submesh)
@@ -220,9 +222,9 @@ final class ModelIOGeometry: GeometrySource {
         return createdSubmeshes
     }
 
-    private static func sortCenter(mesh: MDLMesh, submesh: MTKSubmesh) throws -> SIMD3<Float> {
+    private static func submeshBounds(mesh: MDLMesh, submesh: MTKSubmesh) throws -> SubmeshBounds? {
         guard let positions = mesh.vertexAttributeData(forAttributeNamed: MDLVertexAttributePosition, as: .float3),
-              submesh.indexCount > 0 else { return .zero }
+              submesh.indexCount > 0 else { return nil }
         let indexBufferInfo = submesh.indexBuffer
         let indices = indexBufferInfo.buffer.contents().advanced(by: indexBufferInfo.offset)
         var minimum = SIMD3<Float>(repeating: .greatestFiniteMagnitude)
@@ -239,7 +241,9 @@ final class ModelIOGeometry: GeometrySource {
             minimum = simd_min(minimum, position)
             maximum = simd_max(maximum, position)
         }
-        return (minimum + maximum) * 0.5
+        let center = (minimum + maximum) * 0.5
+        let halfExtents = (maximum - minimum) * 0.5
+        return SubmeshBounds(center: center, halfExtents: halfExtents)
     }
 
     private static func makeMDLVertexDescriptor() -> MDLVertexDescriptor {

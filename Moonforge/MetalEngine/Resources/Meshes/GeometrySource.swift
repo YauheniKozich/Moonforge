@@ -10,6 +10,11 @@ import MetalKit
 
 // MARK: - Submesh
 
+struct SubmeshBounds: Sendable, Equatable {
+    let center: SIMD3<Float>
+    let halfExtents: SIMD3<Float>
+}
+
 /// Представляет один submesh с собственным материалом и текстурой
 struct SubmeshGeometry {
     let vertexBuffer: MTLBuffer
@@ -31,6 +36,7 @@ struct SubmeshGeometry {
     let roughness: Float
     let metallic: Float
     let sortCenter: SIMD3<Float>
+    let bounds: SubmeshBounds?
 
     // The unblended alpha-test pass is equivalent to source-alpha blending only
     // when every surviving fragment has alpha exactly one.
@@ -40,6 +46,7 @@ struct SubmeshGeometry {
         switch baseColorTexture.pixelFormat {
         case .rgba8Unorm, .rgba8Unorm_srgb, .bgra8Unorm, .bgra8Unorm_srgb:
             return true
+
         default:
             return false
         }
@@ -63,6 +70,7 @@ struct SubmeshGeometry {
         vertexBufferOffset: Int = 0,
         indexBufferOffset: Int = 0,
         sortCenter: SIMD3<Float> = .zero,
+        bounds: SubmeshBounds? = nil,
         isBaseColorTextureOpaque: Bool = false
     ) {
         self.vertexBuffer = vertexBuffer
@@ -84,6 +92,7 @@ struct SubmeshGeometry {
         self.roughness = roughness
         self.metallic = metallic
         self.sortCenter = sortCenter
+        self.bounds = bounds
     }
 }
 

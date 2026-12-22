@@ -18,7 +18,8 @@ final class FrameRenderer: Sendable {
         acquireTarget: () -> PresentationTarget?
     ) -> Bool {
         // Scene shaders require the environment textures and comparison sampler.
-        guard let environment = environmentLock.withLock({ $0 }),
+        guard size.width > 0, size.height > 0,
+              let environment = environmentLock.withLock({ $0 }),
               let snapshot = snapshotLock.withLock({ $0 }) else { return false }
 
         let scale = MetalConfiguration.Scene.renderScale
@@ -34,12 +35,38 @@ final class FrameRenderer: Sendable {
         guard let (processor, frame) = bloomContext else { return false }
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return false }
-        // Submit encoded shadow updates even if the drawable becomes unavailable.
-        defer { cmdBuffer.commit() }
-        environment.encodeShadows(using: cmdBuffer, snapshot: snapshot)
+        let encodedShadows = environment.encodeShadows(using: cmdBuffer, snapshot: snapshot)
         let scenePass = processor.scenePass(frame: frame, clearColor: clearColor)
-        guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: scenePass) else { return false }
+        guard let encoder = cmdBuffer.makeRenderCommandEncoder(descriptor: scenePass) else {
+            if encodedShadows { cmdBuffer.commit() }
+            return false
+        }
+        encodeScenePass(
+            to: encoder,
+            snapshot: snapshot,
+            environment: environment,
+            transparentDepthStencil: transparentDepthStencil
+        )
 
+        // The drawable is needed only for the final full-screen pass.
+        guard processor.encodePyramid(frame: frame, commandBuffer: cmdBuffer),
+              let target = acquireTarget(),
+              processor.encodeComposite(frame: frame, target: target.texture, commandBuffer: cmdBuffer)
+        else {
+            if encodedShadows { cmdBuffer.commit() }
+            return false
+        }
+        cmdBuffer.present(target.drawable)
+        cmdBuffer.commit()
+        return true
+    }
+
+    private func encodeScenePass(
+        to encoder: MTLRenderCommandEncoder,
+        snapshot: RenderSnapshot,
+        environment: any SceneEnvironmentRendering,
+        transparentDepthStencil: MTLDepthStencilState?
+    ) {
         let sceneTime = Float(CACurrentMediaTime().truncatingRemainder(dividingBy: 1024))
         encoder.label = "RenderEncoder"
         encoder.pushDebugGroup("Draw")
@@ -61,7 +88,18 @@ final class FrameRenderer: Sendable {
             index: BufferIndex.uniforms
         )
 
-        GeometryDrawEncoder.draw(
+        GeometryDrawEncoder.drawOpaque(
+            snapshot: snapshot,
+            to: encoder,
+            materialFallback: environment.materialFallback
+        )
+        environment.drawSky(using: encoder, uniforms: snapshot.uniforms)
+        encoder.setVertexBytes(
+            &uniforms,
+            length: MemoryLayout<Uniforms>.stride,
+            index: BufferIndex.uniforms
+        )
+        GeometryDrawEncoder.drawTransparent(
             snapshot: snapshot,
             to: encoder,
             materialFallback: environment.materialFallback,
@@ -71,13 +109,5 @@ final class FrameRenderer: Sendable {
         environment.drawOverlays(using: encoder, uniforms: snapshot.uniforms, time: sceneTime)
         encoder.popDebugGroup()
         encoder.endEncoding()
-
-        // The drawable is needed only for the final full-screen pass.
-        guard processor.encodePyramid(frame: frame, commandBuffer: cmdBuffer),
-              let target = acquireTarget(),
-              processor.encodeComposite(frame: frame, target: target.texture, commandBuffer: cmdBuffer)
-        else { return false }
-        cmdBuffer.present(target.drawable)
-        return true
     }
 }

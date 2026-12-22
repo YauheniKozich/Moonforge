@@ -61,18 +61,71 @@ final class BloomPostProcessor: @unchecked Sendable {
            (cachedFrame.upscaledScene?.height ?? height) == targetHeight {
             return cachedFrame
         }
-        func texture(width: Int, height: Int, format: MTLPixelFormat, usage: MTLTextureUsage) -> MTLTexture? {
-            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height, mipmapped: false)
-            descriptor.storageMode = .private
-            descriptor.usage = usage
-            return device.makeTexture(descriptor: descriptor)
+
+        let scalerContext = makeSpatialScaler(
+            width: width, height: height, targetWidth: targetWidth, targetHeight: targetHeight
+        )
+        guard let scene = makeTexture(
+            width: width, height: height, format: Self.scenePixelFormat, usage: scalerContext.sceneUsage
+        ),
+        let chains = makeBloomChains(width: width, height: height),
+        let (depth, multisample) = makeSceneAttachments(width: width, height: height) else {
+            return nil
         }
 
-        var upscaledScene: MTLTexture?
-        var sceneUsage: MTLTextureUsage = [.renderTarget, .shaderRead]
         #if canImport(MetalFX)
-        var spatialScaler: (any MTLFXSpatialScaler)?
-        if (targetWidth != width || targetHeight != height),
+        let frame = Frame(
+            scene: scene, upscaledScene: scalerContext.upscaledScene, spatialScaler: scalerContext.spatialScaler,
+            multisample: multisample, depth: depth,
+            downsampleChain: chains.downsample, upsampleChain: chains.upsample
+        )
+        #else
+        let frame = Frame(
+            scene: scene, upscaledScene: scalerContext.upscaledScene,
+            multisample: multisample, depth: depth,
+            downsampleChain: chains.downsample, upsampleChain: chains.upsample
+        )
+        #endif
+        cachedFrame = frame
+        return frame
+    }
+
+    private func makeTexture(width: Int, height: Int, format: MTLPixelFormat, usage: MTLTextureUsage) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: format, width: width, height: height, mipmapped: false
+        )
+        descriptor.storageMode = .private
+        descriptor.usage = usage
+        return device.makeTexture(descriptor: descriptor)
+    }
+
+    #if canImport(MetalFX)
+    private typealias SpatialScalerContext = (
+        upscaledScene: MTLTexture?,
+        sceneUsage: MTLTextureUsage,
+        spatialScaler: (any MTLFXSpatialScaler)?
+    )
+    #else
+    private typealias SpatialScalerContext = (
+        upscaledScene: MTLTexture?,
+        sceneUsage: MTLTextureUsage,
+        spatialScaler: Never?
+    )
+    #endif
+
+    private func makeSpatialScaler(
+        width: Int,
+        height: Int,
+        targetWidth: Int,
+        targetHeight: Int
+    ) -> SpatialScalerContext {
+        let upscaledScene: MTLTexture? = nil
+        let sceneUsage: MTLTextureUsage = [.renderTarget, .shaderRead]
+        #if canImport(MetalFX)
+        var scalerResult: (any MTLFXSpatialScaler)?
+        var outputTexture: MTLTexture?
+        var usage = sceneUsage
+        if targetWidth != width || targetHeight != height,
            MTLFXSpatialScalerDescriptor.supportsDevice(device) {
             let scalerDesc = MTLFXSpatialScalerDescriptor()
             scalerDesc.inputWidth = width
@@ -83,29 +136,25 @@ final class BloomPostProcessor: @unchecked Sendable {
             scalerDesc.outputTextureFormat = Self.scenePixelFormat
             scalerDesc.colorProcessingMode = .hdr
             if let scaler = scalerDesc.makeSpatialScaler(device: device),
-               let output = texture(
+               let output = makeTexture(
                    width: targetWidth,
                    height: targetHeight,
                    format: Self.scenePixelFormat,
                    usage: scaler.outputTextureUsage.union(.shaderRead)
                ) {
                 output.label = "Scene HDR MetalFX Upscaled"
-                sceneUsage.formUnion(scaler.colorTextureUsage)
-                spatialScaler = scaler
-                upscaledScene = output
+                usage.formUnion(scaler.colorTextureUsage)
+                scalerResult = scaler
+                outputTexture = output
             }
         }
+        return (outputTexture, usage, scalerResult)
+        #else
+        return (upscaledScene, sceneUsage, nil)
         #endif
+    }
 
-        guard let scene = texture(
-            width: width,
-            height: height,
-            format: Self.scenePixelFormat,
-            usage: sceneUsage
-        ) else {
-            return nil
-        }
-
+    private func makeBloomChains(width: Int, height: Int) -> (downsample: [MTLTexture], upsample: [MTLTexture])? {
         var downsampleChain: [MTLTexture] = []
         var upsampleChain: [MTLTexture] = []
         downsampleChain.reserveCapacity(Self.pyramidLevels)
@@ -114,21 +163,23 @@ final class BloomPostProcessor: @unchecked Sendable {
         var levelWidth = max(1, (width + 3) / 4)
         var levelHeight = max(1, (height + 3) / 4)
         for level in 0..<Self.pyramidLevels {
-            guard let downTex = texture(width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]) else {
-                return nil
-            }
+            guard let downTex = makeTexture(
+                width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]
+            ) else { return nil }
             downsampleChain.append(downTex)
             if level < Self.pyramidLevels - 1 {
-                guard let upTex = texture(width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]) else {
-                    return nil
-                }
+                guard let upTex = makeTexture(
+                    width: levelWidth, height: levelHeight, format: .rgba16Float, usage: [.shaderRead, .shaderWrite]
+                ) else { return nil }
                 upsampleChain.append(upTex)
             }
             levelWidth = max(1, (levelWidth + 1) / 2)
             levelHeight = max(1, (levelHeight + 1) / 2)
         }
+        return (downsampleChain, upsampleChain)
+    }
 
-        // Depth and MSAA color live only for the scene pass. Bloom reads the resolved scene.
+    private func makeSceneAttachments(width: Int, height: Int) -> (depth: MTLTexture, multisample: MTLTexture?)? {
         let attachment = MTLTextureDescriptor.texture2DDescriptor(
             pixelFormat: MetalConfiguration.Scene.depthPixelFormat,
             width: width, height: height, mipmapped: false
@@ -147,21 +198,7 @@ final class BloomPostProcessor: @unchecked Sendable {
             color.label = "Scene HDR MSAA"
             multisample = color
         }
-        #if canImport(MetalFX)
-        let frame = Frame(
-            scene: scene, upscaledScene: upscaledScene, spatialScaler: spatialScaler,
-            multisample: multisample, depth: depth,
-            downsampleChain: downsampleChain, upsampleChain: upsampleChain
-        )
-        #else
-        let frame = Frame(
-            scene: scene, upscaledScene: upscaledScene,
-            multisample: multisample, depth: depth,
-            downsampleChain: downsampleChain, upsampleChain: upsampleChain
-        )
-        #endif
-        cachedFrame = frame
-        return frame
+        return (depth, multisample)
     }
 
     func scenePass(frame: Frame, clearColor: MTLClearColor) -> MTLRenderPassDescriptor {

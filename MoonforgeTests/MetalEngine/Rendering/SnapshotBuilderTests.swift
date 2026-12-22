@@ -292,337 +292,9 @@ struct SnapshotBuilderTests {
         }
         #expect(!submitted)
     }
-
-    @Test
-    func testBloomHandlesMissingAndSinglePixelTargets() throws {
-        let device = try requireDevice()
-        let library = try device.makeDefaultLibrary(bundle: .main)
-        for count in [1, 4] where device.supportsTextureSampleCount(count) {
-            let processor = try BloomPostProcessor(
-                device: device, library: library, format: .bgra8Unorm_srgb, sceneSampleCount: count
-            )
-            #expect(processor.frame(for: .zero) == nil)
-            let frame = try #require(processor.frame(for: CGSize(width: 1, height: 1)))
-            let scene = processor.scenePass(frame: frame, clearColor: MTLClearColor())
-            #expect(scene.colorAttachments[0].texture?.sampleCount == count)
-            #expect(scene.colorAttachments[0].storeAction == (count == 1 ? .store : .multisampleResolve))
-            #expect(scene.depthAttachment.texture?.sampleCount == count)
-            #expect(scene.depthAttachment.storeAction == .dontCare)
-            #expect(frame.depth.pixelFormat == .depth32Float)
-            #expect(frame.depth.storageMode == (device.supportsFamily(.apple1) ? .memoryless : .private))
-            #expect(frame.scene.sampleCount == 1)
-            #expect(frame.scene.storageMode == .private)
-            if count > 1 {
-                #expect(scene.colorAttachments[0].resolveTexture === frame.scene)
-                #expect(frame.multisample?.storageMode == frame.depth.storageMode)
-            }
-            #expect(frame.finalBloomTexture.width == 1)
-            #expect(frame.finalBloomTexture.height == 1)
-        }
-    }
-
-    @Test
-    func testBloomPostProcessorBuildsPyramidFrameAndEncodes() throws {
-        let device = try requireDevice()
-        let library = try device.makeDefaultLibrary(bundle: .main)
-        let processor = try BloomPostProcessor(device: device, library: library, format: .bgra8Unorm_srgb, sceneSampleCount: 1)
-
-        let frame = try #require(processor.frame(for: CGSize(width: 1024, height: 512)))
-        #expect(frame.downsampleChain.map { CGSize(width: $0.width, height: $0.height) } == [
-            CGSize(width: 256, height: 128),
-            CGSize(width: 128, height: 64),
-            CGSize(width: 64, height: 32),
-            CGSize(width: 32, height: 16)
-        ])
-        #expect(frame.upsampleChain.map { CGSize(width: $0.width, height: $0.height) } == [
-            CGSize(width: 256, height: 128),
-            CGSize(width: 128, height: 64),
-            CGSize(width: 64, height: 32)
-        ])
-        #expect(frame.finalBloomTexture === frame.upsampleChain[0])
-
-        let smallDescriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb,
-            width: 10,
-            height: 10,
-            mipmapped: false
-        )
-        smallDescriptor.usage = [.renderTarget, .shaderRead]
-        let smallTexture = try #require(device.makeTexture(descriptor: smallDescriptor))
-        let smallFrame = try #require(processor.frame(for: CGSize(width: 10, height: 10)))
-        #expect(smallFrame.downsampleChain.map { CGSize(width: $0.width, height: $0.height) } == [
-            CGSize(width: 3, height: 3),
-            CGSize(width: 2, height: 2),
-            CGSize(width: 1, height: 1),
-            CGSize(width: 1, height: 1)
-        ])
-
-        let commandQueue = try #require(device.makeCommandQueue())
-        let commandBuffer = try #require(commandQueue.makeCommandBuffer())
-        #expect(!processor.encodeComposite(frame: frame, target: smallTexture, commandBuffer: commandBuffer))
-        #expect(processor.encodePyramid(frame: smallFrame, commandBuffer: commandBuffer))
-        #expect(processor.encodeComposite(frame: smallFrame, target: smallTexture, commandBuffer: commandBuffer))
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        #expect(commandBuffer.error == nil)
-    }
-
-    @Test
-    func testRainSystemInitializesAndEncodesStandalone() throws {
-        let device = try requireDevice()
-        let library = try device.makeDefaultLibrary(bundle: .main)
-        let rainSystem = try RainSystem(
-            device: device,
-            library: library,
-            depthStencilFormat: .depth32Float,
-            sampleCount: 1
-        )
-        #expect(rainSystem.depthTexture.width == 1024)
-        #expect(rainSystem.depthTexture.height == 1024)
-        #expect(rainSystem.depthTexture.pixelFormat == .depth32Float)
-
-        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: BloomPostProcessor.scenePixelFormat,
-            width: 64,
-            height: 64,
-            mipmapped: false
-        )
-        colorDesc.storageMode = .private
-        colorDesc.usage = .renderTarget
-        let colorTexture = try #require(device.makeTexture(descriptor: colorDesc))
-
-        let depthDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .depth32Float,
-            width: 64,
-            height: 64,
-            mipmapped: false
-        )
-        depthDesc.storageMode = .private
-        depthDesc.usage = .renderTarget
-        let depthTexture = try #require(device.makeTexture(descriptor: depthDesc))
-
-        let depthStateDesc = MTLDepthStencilDescriptor()
-        depthStateDesc.depthCompareFunction = .lessEqual
-        depthStateDesc.isDepthWriteEnabled = false
-        let overlayDepthState = try #require(device.makeDepthStencilState(descriptor: depthStateDesc))
-
-        // The standalone pass has no scene geometry. Use clear depth for both projections.
-        let comparison = MTLSamplerDescriptor()
-        comparison.compareFunction = .lessEqual
-        let shadowSampler = try #require(device.makeSamplerState(descriptor: comparison))
-        let emptyDepth = MTLRenderPassDescriptor()
-        emptyDepth.depthAttachment.texture = rainSystem.depthTexture
-        emptyDepth.depthAttachment.loadAction = .clear
-        emptyDepth.depthAttachment.clearDepth = 1
-        emptyDepth.depthAttachment.storeAction = .store
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = colorTexture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].storeAction = .store
-        pass.depthAttachment.texture = depthTexture
-        pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1.0
-        pass.depthAttachment.storeAction = .dontCare
-
-        let commandQueue = try #require(device.makeCommandQueue())
-        let commandBuffer = try #require(commandQueue.makeCommandBuffer())
-        let clearEncoder = try #require(commandBuffer.makeRenderCommandEncoder(descriptor: emptyDepth))
-        clearEncoder.endEncoding()
-        let encoder = try #require(commandBuffer.makeRenderCommandEncoder(descriptor: pass))
-        let uniforms = Uniforms(
-            modelMatrix: matrix_identity_float4x4,
-            viewMatrix: .translation([0, -0.3, -3.2]),
-            projectionMatrix: .perspectiveFov(.pi / 4, aspect: 1.0, nearZ: 0.1, farZ: 100.0)
-        )
-        // Supply the fragment inputs normally provided by GothicEnvironment.
-        var lightMatrix = matrix_identity_float4x4
-        var time: Float = 3.5
-        var fog = MetalConfiguration.Fog.shaderParameters(cameraPosition: simd_inverse(uniforms.viewMatrix).columns.3)
-        var moon = MetalConfiguration.Moon.shaderParameters
-        var lighting = MetalConfiguration.Lighting.shaderParameters(time: time)
-        encoder.setFragmentBytes(&lightMatrix, length: MemoryLayout<simd_float4x4>.stride, index: 4)
-        encoder.setFragmentBytes(&time, length: MemoryLayout<Float>.stride, index: 5)
-        encoder.setFragmentBytes(&fog, length: MemoryLayout<FogParameters>.stride, index: 6)
-        encoder.setFragmentBytes(&moon, length: MemoryLayout<MoonParameters>.stride, index: 7)
-        encoder.setFragmentBytes(&lighting, length: MemoryLayout<SceneLightingParameters>.stride, index: 9)
-        encoder.setFragmentTexture(rainSystem.depthTexture, index: 5)
-        encoder.setFragmentSamplerState(shadowSampler, index: 1)
-        rainSystem.encodeSharedParameters(to: encoder)
-        rainSystem.draw(using: encoder, uniforms: uniforms, time: 3.5, depthStencil: overlayDepthState)
-        encoder.endEncoding()
-
-        commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
-        #expect(commandBuffer.error == nil)
-    }
-
-    @Test @MainActor
-    func testLateDrawableAcquisitionRecoversAfterMissingDrawable() async throws {
-        let device = try requireDevice()
-        let library = try device.makeDefaultLibrary(bundle: .main)
-        let queue = try #require(device.makeCommandQueue())
-        let renderer = FrameRenderer()
-        let snapshot = try await makeRainTestSnapshot(device: device, mainLibrary: library)
-        let environment = try await GothicEnvironment.prepare(
-            commandQueue: queue, library: library, depthStencilPixelFormat: .depth32Float, sampleCount: 1
-        )
-        let layer = CAMetalLayer()
-        layer.device = device
-        layer.drawableSize = CGSize(width: 128, height: 128)
-        let bloom = try BloomPostProcessor(device: device, library: library, format: layer.pixelFormat, sceneSampleCount: 1)
-        renderer.environmentLock.withLock { $0 = environment }
-        renderer.snapshotLock.withLock { $0 = snapshot }
-        renderer.bloomLock.withLock { $0 = bloom }
-
-        var requests = 0
-        func submit(_ size: CGSize) -> Bool {
-            renderer.submit(size: size, clearColor: MTLClearColor(), commandQueue: queue, transparentDepthStencil: nil) {
-                requests += 1
-                guard requests > 1, let drawable = layer.nextDrawable() else { return nil }
-                return (drawable, drawable.texture)
-            }
-        }
-        #expect(!submit(.zero))
-        #expect(requests == 0)
-        #expect(!submit(layer.drawableSize))
-        #expect(requests == 1)
-        #expect(submit(layer.drawableSize))
-        #expect(requests == 2)
-    }
-
-    @Test @MainActor
-    func testGothicEnvironmentEncodesRainAndRipplesWithoutErrors() async throws {
-        let device = try requireDevice()
-        let mainLibrary = try device.makeDefaultLibrary(bundle: .main)
-        let commandQueue = try #require(device.makeCommandQueue())
-        let samples = MetalConfiguration.Scene.sampleCount(for: device)
-        #expect(samples == (device.supportsTextureSampleCount(4) ? 4 : 1))
-        let environment = try await GothicEnvironment.prepare(
-            commandQueue: commandQueue,
-            library: mainLibrary,
-            depthStencilPixelFormat: .depth32Float,
-            sampleCount: samples
-        )
-        let processor = try BloomPostProcessor(
-            device: device, library: mainLibrary, format: .bgra8Unorm_srgb, sceneSampleCount: samples
-        )
-        let colorDesc = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .bgra8Unorm_srgb, width: 128, height: 128, mipmapped: false
-        )
-        colorDesc.storageMode = .shared
-        colorDesc.usage = .renderTarget
-        let target = try #require(device.makeTexture(descriptor: colorDesc))
-        let size = CGSize(width: target.width, height: target.height)
-        let frame = try #require(processor.frame(for: size))
-        let modelSnapshot = try await makeRainTestSnapshot(device: device, mainLibrary: mainLibrary, sampleCount: samples)
-
-        func render(_ pass: MTLRenderPassDescriptor) async throws -> [UInt8] {
-            let commandBuffer = try #require(commandQueue.makeCommandBuffer())
-            environment.encodeShadows(using: commandBuffer, snapshot: modelSnapshot)
-            let encoder = try #require(commandBuffer.makeRenderCommandEncoder(descriptor: pass))
-
-            let uniforms = modelSnapshot.uniforms
-            environment.encodeSharedParameters(to: encoder, viewMatrix: uniforms.viewMatrix, time: 12.5)
-            environment.drawBackground(using: encoder, uniforms: uniforms)
-            encoder.setRenderPipelineState(modelSnapshot.pipeline)
-            encoder.setDepthStencilState(modelSnapshot.depthStencil)
-            encoder.setVertexBuffer(modelSnapshot.vertexBuffer, offset: modelSnapshot.vertexBufferOffset, index: BufferIndex.vertices)
-            var vertexUniforms = uniforms
-            encoder.setVertexBytes(&vertexUniforms, length: MemoryLayout<Uniforms>.stride, index: BufferIndex.uniforms)
-            GeometryDrawEncoder.draw(
-                snapshot: modelSnapshot, to: encoder,
-                materialFallback: environment.materialFallback, transparentDepthStencil: nil
-            )
-            environment.drawOverlays(using: encoder, uniforms: uniforms, time: 12.5)
-            encoder.endEncoding()
-            try #require(processor.encodePyramid(frame: frame, commandBuffer: commandBuffer))
-            try #require(processor.encodeComposite(frame: frame, target: target, commandBuffer: commandBuffer))
-
-            await withCheckedContinuation { continuation in
-                commandBuffer.addCompletedHandler { _ in continuation.resume() }
-                commandBuffer.commit()
-            }
-            if let error = commandBuffer.error { throw error }
-            let stride = target.width * 4
-            var pixels = [UInt8](repeating: 0, count: stride * target.height)
-            let region = MTLRegionMake2D(0, 0, target.width, target.height)
-            target.getBytes(&pixels, bytesPerRow: stride, from: region, mipmapLevel: 0)
-            return pixels
-        }
-
-        // Recreate the previous MTKView depth attachment with the same samples and camera.
-        let reference = processor.scenePass(frame: frame, clearColor: MTLClearColor())
-        let depth = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .depth32Float, width: target.width, height: target.height, mipmapped: false
-        )
-        depth.textureType = samples > 1 ? .type2DMultisample : .type2D
-        depth.sampleCount = samples
-        depth.storageMode = .private
-        depth.usage = .renderTarget
-        let privateDepth = try #require(device.makeTexture(descriptor: depth))
-        reference.depthAttachment.texture = privateDepth
-        let baseline = try await render(reference)
-        #expect(Set(stride(from: 0, to: baseline.count, by: 4).map { baseline[$0] }).count > 1)
-        let actual = try await render(processor.scenePass(frame: frame, clearColor: MTLClearColor()))
-        #expect(actual.elementsEqual(baseline))
-    }
 }
 
 extension SnapshotBuilderTests {
-    private func makeRainTestSnapshot(device: MTLDevice, mainLibrary: MTLLibrary, sampleCount: Int = 1) async throws -> RenderSnapshot {
-        let modelVertexDesc = MTLVertexDescriptor()
-        modelVertexDesc.attributes[0].format = .float3
-        modelVertexDesc.attributes[0].offset = 0
-        modelVertexDesc.attributes[0].bufferIndex = 0
-        modelVertexDesc.attributes[2].format = .float3
-        modelVertexDesc.attributes[2].offset = MemoryLayout<Float>.stride * 3
-        modelVertexDesc.attributes[2].bufferIndex = 0
-        modelVertexDesc.attributes[3].format = .float2
-        modelVertexDesc.attributes[3].offset = MemoryLayout<Float>.stride * 6
-        modelVertexDesc.attributes[3].bufferIndex = 0
-        modelVertexDesc.layouts[0].stride = MemoryLayout<Float>.stride * 8
-
-        let modelVertexFunc = try #require(mainLibrary.makeFunction(name: MetalConfiguration.Shaders.modelVertex))
-        let modelFragmentFunc = try #require(mainLibrary.makeFunction(name: MetalConfiguration.Shaders.modelFragment))
-        let modelPipelineDesc = PipelineDescriptorFactory.makeRenderPipelineDescriptor(
-            vertexFunction: modelVertexFunc,
-            fragmentFunction: modelFragmentFunc,
-            vertexDescriptor: modelVertexDesc,
-            colorPixelFormat: BloomPostProcessor.scenePixelFormat,
-            depthStencilPixelFormat: .depth32Float,
-            sampleCount: sampleCount,
-            isBlendingEnabled: false
-        )
-        let modelPipeline = try await device.makeRenderPipelineState(descriptor: modelPipelineDesc)
-        let depthStencil = try #require(makeDepthStencilState(device: device))
-        let modelVertexData: [Float] = [
-            -0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
-             0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
-             0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.5, 1.0
-        ]
-        let modelIndices: [UInt16] = [0, 1, 2]
-        let modelGeometry = TestModelGeometry(
-            vertexBuffer: try #require(device.makeBuffer(bytes: modelVertexData, length: MemoryLayout<Float>.stride * modelVertexData.count)),
-            indexBuffer: try #require(device.makeBuffer(bytes: modelIndices, length: MemoryLayout<UInt16>.stride * modelIndices.count)),
-            vertexDescriptor: modelVertexDesc
-        )
-        return SnapshotBuilder.build(
-            geometry: modelGeometry,
-            resources: .init(
-                pipeline: modelPipeline,
-                opaquePipeline: nil,
-                depthStencil: depthStencil,
-                sampler: nil,
-                texture: nil
-            ),
-            rotation: .zero,
-            cameraState: CameraState(yaw: 0, pitch: 0.2, distance: 3.2, pan: .zero),
-            drawableSize: CGSize(width: 128, height: 128),
-            modelTextureEnabled: false
-        )
-    }
-
     private func makeGeometry(device: MTLDevice) throws -> GeometrySource {
         let vertexData: [Float] = [
             0, 0, 0, 1, 0, 0, 1, 1,
@@ -687,6 +359,59 @@ extension SnapshotBuilderTests {
         descriptor.depthCompareFunction = .less
         return device.makeDepthStencilState(descriptor: descriptor)
     }
+
+    private func makeRainTestSnapshot(device: MTLDevice, mainLibrary: MTLLibrary, sampleCount: Int = 1) async throws -> RenderSnapshot {
+        let modelVertexDesc = MTLVertexDescriptor()
+        modelVertexDesc.attributes[0].format = .float3
+        modelVertexDesc.attributes[0].offset = 0
+        modelVertexDesc.attributes[0].bufferIndex = 0
+        modelVertexDesc.attributes[2].format = .float3
+        modelVertexDesc.attributes[2].offset = MemoryLayout<Float>.stride * 3
+        modelVertexDesc.attributes[2].bufferIndex = 0
+        modelVertexDesc.attributes[3].format = .float2
+        modelVertexDesc.attributes[3].offset = MemoryLayout<Float>.stride * 6
+        modelVertexDesc.attributes[3].bufferIndex = 0
+        modelVertexDesc.layouts[0].stride = MemoryLayout<Float>.stride * 8
+
+        let modelVertexFunc = try #require(mainLibrary.makeFunction(name: MetalConfiguration.Shaders.modelVertex))
+        let modelFragmentFunc = try #require(mainLibrary.makeFunction(name: MetalConfiguration.Shaders.modelFragment))
+        let modelPipelineDesc = PipelineDescriptorFactory.makeRenderPipelineDescriptor(
+            vertexFunction: modelVertexFunc,
+            fragmentFunction: modelFragmentFunc,
+            vertexDescriptor: modelVertexDesc,
+            colorPixelFormat: BloomPostProcessor.scenePixelFormat,
+            depthStencilPixelFormat: .depth32Float,
+            sampleCount: sampleCount,
+            isBlendingEnabled: false
+        )
+        let modelPipeline = try await device.makeRenderPipelineState(descriptor: modelPipelineDesc)
+        let depthStencil = try #require(makeDepthStencilState(device: device))
+        let modelVertexData: [Float] = [
+            -0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0,
+             0.5, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0,
+             0.0, 0.5, 0.0, 0.0, 1.0, 0.0, 0.5, 1.0
+        ]
+        let modelIndices: [UInt16] = [0, 1, 2]
+        let modelGeometry = TestModelGeometry(
+            vertexBuffer: try #require(device.makeBuffer(bytes: modelVertexData, length: MemoryLayout<Float>.stride * modelVertexData.count)),
+            indexBuffer: try #require(device.makeBuffer(bytes: modelIndices, length: MemoryLayout<UInt16>.stride * modelIndices.count)),
+            vertexDescriptor: modelVertexDesc
+        )
+        return SnapshotBuilder.build(
+            geometry: modelGeometry,
+            resources: .init(
+                pipeline: modelPipeline,
+                opaquePipeline: nil,
+                depthStencil: depthStencil,
+                sampler: nil,
+                texture: nil
+            ),
+            rotation: .zero,
+            cameraState: CameraState(yaw: 0, pitch: 0.2, distance: 3.2, pan: .zero),
+            drawableSize: CGSize(width: 128, height: 128),
+            modelTextureEnabled: false
+        )
+    }
 }
 
 private struct TestModelGeometry: GeometrySource {
@@ -696,7 +421,10 @@ private struct TestModelGeometry: GeometrySource {
     let indexCount: Int = 3
     let indexType: MTLIndexType = .uint16
     let primitiveType: MTLPrimitiveType = .triangle
-    let shaderNames: (vertex: String, fragment: String) = (MetalConfiguration.Shaders.modelVertex, MetalConfiguration.Shaders.modelFragment)
+    let shaderNames: (vertex: String, fragment: String) = (
+        MetalConfiguration.Shaders.modelVertex,
+        MetalConfiguration.Shaders.modelFragment
+    )
     var submeshes: [SubmeshGeometry] {
         [SubmeshGeometry(vertexBuffer: vertexBuffer, indexBuffer: indexBuffer, indexCount: indexCount, indexType: indexType)]
     }

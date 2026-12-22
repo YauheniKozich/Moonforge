@@ -264,14 +264,16 @@ extension ModelIOGeometry {
         guard height > 0, width > 0, (height - 1) * bytesPerRow + (width - 1) * bytesPerPixel + alphaOffset < length else {
             return false
         }
-        for row in 0..<height {
-            var index = row * bytesPerRow + alphaOffset
+        var rowPtr = bytes.advanced(by: alphaOffset)
+        for _ in 0..<height {
+            var pixelPtr = rowPtr
             for _ in 0..<width {
-                if bytes[index] < 255 {
+                if pixelPtr.pointee < 255 {
                     return false
                 }
-                index += bytesPerPixel
+                pixelPtr = pixelPtr.advanced(by: bytesPerPixel)
             }
+            rowPtr = rowPtr.advanced(by: bytesPerRow)
         }
         return true
     }

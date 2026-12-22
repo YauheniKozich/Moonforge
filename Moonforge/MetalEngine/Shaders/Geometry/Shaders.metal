@@ -178,13 +178,15 @@ inline half4 shadeModelFragment(
         emissive *= emissiveTexture.sample(textureSampler, in.uv).rgb;
     }
 
+    float viewDist = length(in.viewDirection);
+    float3 viewDir = in.viewDirection / max(viewDist, 0.0001);
     float skyExposure = rainSkyVisibility(in.worldPosition, geometricNormal, rainMatrix, rainDepth, moonComparison);
     float upFacing = smoothstep(-0.10, 0.68, geometricNormal.y);
     float sideFacing = smoothstep(0.92, 0.25, abs(geometricNormal.y));
 
     float2 topRipples = float2(0.0);
     float topRippleMask = skyExposure * upFacing * env.stoneExtraParams.w;
-    if (topRippleMask > 0.001) {
+    if (topRippleMask > 0.005 && viewDist < 12.0) {
         topRipples = rainRippleLayer(in.worldPosition.xz * env.modelRainScales.x, sceneTime, 2048.0, 3.0, 0.025, 0.0032, 0.0)
                    + rainRippleLayer(in.worldPosition.xz * env.modelRainScales.y + float2(5.1, 2.7), sceneTime, 2560.0, 11.0, 0.025, 0.0032, 0.0) * 0.8;
     }
@@ -193,7 +195,7 @@ inline half4 shadeModelFragment(
     float dripTrail = 0.0;
     float2 dripSlope = float2(0.0);
     float dripSlopeY = 0.0;
-    if (sideFacing > 0.001) {
+    if (sideFacing > 0.005 && viewDist < 12.0) {
         float3 dripXY = rainDripProjection(in.worldPosition.xy, sceneTime, 17.0);
         float3 dripZY = rainDripProjection(in.worldPosition.zy, sceneTime, 31.0);
         float2 sideWeights = abs(geometricNormal.zx) + 0.001;
@@ -215,8 +217,6 @@ inline half4 shadeModelFragment(
 
     half effectiveRoughness = mix(roughness, half(env.modelRainParams1.y), wetness * half(env.modelRainParams1.z));
     half visibility = moonShadow(in.worldPosition, geometricNormal, moon.direction.xyz, in.position.xy, moonMatrix, moonDepth, moonComparison, lighting);
-    float viewDist = length(in.viewDirection);
-    float3 viewDir = in.viewDirection / max(viewDist, 0.0001);
     SurfaceMaterial material = {clamp(baseColor.rgb, 0.0h, 1.0h), effectiveRoughness, metallic, 0.04h};
 
     // Subtle rain water film & glistening droplets over the model surface (shared normal).
