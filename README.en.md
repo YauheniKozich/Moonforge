@@ -21,7 +21,7 @@ An interactive gothic scene for iOS built with **Metal, MetalFX, SwiftUI and Swi
 
 Recorded on an iPhone 12. The clips show rain, cloak drips, puddles and interactive moon lighting.
 
-[Quick start](#quick-start) · [Rendering](#rendering) · [Architecture](#architecture) · [Debug panel](#debug-panel) · [Build and test](#build-and-test)
+[Quick start](#quick-start) · [Rendering](#rendering) · [Performance](#performance) · [Architecture](#architecture) · [Debug panel](#debug-panel) · [Build and test](#build-and-test)
 
 ## Quick start
 
@@ -60,6 +60,32 @@ flowchart TD
 [RainSystem](Moonforge/MetalEngine/Rendering/RainSystem.swift) aligns the depth map with the wind-driven rain. The [rain shader](Moonforge/MetalEngine/Shaders/Environment/Rain.metal) uses it to find surface impacts and places where water can drip from the cloak.
 
 Each drop gets a new pseudorandom position at the start of its cycle and keeps that seed throughout the fall. A cloak splash uses the position of the drip that just landed, even as the next drip starts elsewhere. [Ripple centers](Moonforge/MetalEngine/Shaders/Common/SceneRain.h) move between cycles. The GPU computes these effects without per-drop state on the CPU.
+
+## Performance
+
+### Xcode Debug Navigator
+
+These are point-in-time readings from Xcode Debug Navigator while Moonforge was running on a **physical iPhone 12**. They do not establish session averages or sustained frame rates.
+
+| Metric | Value |
+| --- | ---: |
+| Frame rate | 60 FPS |
+| CPU usage | 46% |
+| App memory | 301 MB |
+
+### Metal GPU Capture
+
+Xcode Metal GPU Capture reported **7.30 ms of Effective GPU Time** for **a single frame on iPhone 12 (Apple A14)**. A single capture cannot establish average frame time or sustained FPS.
+
+| Metric | Value |
+| --- | ---: |
+| Internal scene resolution before MetalFX upscaling | 878 × 1899 pixels |
+| Main pass GPU time (`RenderEncoder`) | 6.15 ms |
+| Encoders | 9 |
+| Pipeline states | 14 |
+| GPU commands | 27 |
+
+The main `RenderEncoder` accounted for 84.31% of the encoder **Cost** reported by Xcode for this frame. The largest shader costs came from `fragment_model` (28.99% across two pipelines) and `fragment_stone_floor` (17.47%).
 
 ## Architecture
 
