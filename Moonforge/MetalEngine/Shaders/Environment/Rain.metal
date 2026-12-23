@@ -27,6 +27,13 @@ inline float rainSeed(uint id, uint salt) {
     return float(bits & 0x00ffffffu) / 16777215.0;
 }
 
+// All six vertices keep the same position seed until the next drop starts.
+// Wrap the cycle index with the scene clock so active drops survive the clock reset.
+inline uint rainCycleSeed(uint id, float phase, float cycles) {
+    uint cycle = uint(floor(phase));
+    return id + (cycle >= uint(cycles) ? 0u : cycle) * 0x9e3779b9u;
+}
+
 inline float rainSurfaceHeight(float2 xz, constant RainParameters& rain) {
     float r2 = dot(xz, xz);
     if (r2 < rain.pedestalHeights.y * rain.pedestalHeights.y) return rain.pedestalHeights.w;
@@ -96,11 +103,18 @@ vertex RainOutput vertex_rain(
     float minZ = focusLayer ? -1.85 : (farLayer ? -5.0 : -3.5);
     float maxZ = focusLayer ? 1.85 : 3.2;
 
-    float2 baseXZ = float2(
-        mix(-spreadX, spreadX, rainSeed(id, 223)),
-        mix(minZ, maxZ, rainSeed(id, 227))
-    );
+    // Schedule respawns independently of the surface hit by the newly chosen column.
+    float wrap = max(rain.windAndSpeed.w, 1.0);
     float topY = mix(3.4, 5.2, rainSeed(id, 233));
+    float fallSpeed = mix(rain.fallSpeedAndGust.x, rain.fallSpeedAndGust.y, pow(rainSeed(id, 239), 0.85));
+    float nominalDuration = max(topY - rain.splashAmbientColor.w, 0.35) / fallSpeed;
+    float cycles = max(1.0, round(wrap / nominalDuration));
+    float phase = time * (cycles / wrap) + rainSeed(id, 257);
+    uint drop = rainCycleSeed(id, phase, cycles);
+    float2 baseXZ = float2(
+        mix(-spreadX, spreadX, rainSeed(drop, 223)),
+        mix(minZ, maxZ, rainSeed(drop, 227))
+    );
     float fallbackGroundY = rainSurfaceHeight(baseXZ, rain);
 
     // Common wind-slanted rain column used by the top-down depth map for model collision.
@@ -123,11 +137,9 @@ vertex RainOutput vertex_rain(
     }
 
     // Chaotic speed classes & localized wind gusts with integer cycles over the clock wrap period.
-    float wrap = max(rain.windAndSpeed.w, 1.0);
     float gustPhase = time * (2.0 * M_PI_F / wrap);
     float gustX = sin(gustPhase * 19.0 + baseXZ.y * 0.85 + baseXZ.x * 0.35) * rain.fallSpeedAndGust.z;
     float gustZ = cos(gustPhase * 23.0 + baseXZ.x * 0.75 - baseXZ.y * 0.45) * rain.fallSpeedAndGust.w;
-    float fallSpeed = mix(rain.fallSpeedAndGust.x, rain.fallSpeedAndGust.y, pow(rainSeed(id, 239), 0.85));
     float3 velocity = float3(
         rain.windAndSpeed.x + gustX + (rainSeed(id, 241) - 0.5) * rain.turbulenceAndStreak.x,
         -fallSpeed,
@@ -135,11 +147,8 @@ vertex RainOutput vertex_rain(
     );
     float3 fallDir = normalize(velocity);
 
-    float verticalTravel = max(topY - hitWorld.y, 0.35);
-    float nominalDuration = verticalTravel / fallSpeed;
-    float cycles = max(1.0, round(wrap / nominalDuration));
     float effectiveDuration = wrap / cycles;
-    float life = fract(time * (cycles / wrap) + rainSeed(id, 257));
+    float life = fract(phase);
     float remainingTime = (1.0 - life) * effectiveDuration;
 
     float3 headPos = hitWorld - velocity * remainingTime;
@@ -183,6 +192,12 @@ vertex RainOutput vertex_rain(
     out.alpha = aaCompensation * entryFade * impactFade * nearCamFade * farFade * squallMod * mix(rain.dropRanges.x, rain.dropRanges.y, rainSeed(id, 271));
     out.specular = mix(rain.dropRanges.z, rain.dropRanges.w, rainSeed(id, 277));
     return out;
+}
+
+inline float cloakDripPhase(uint id, float time, float wrap, thread float& cycles) {
+    float duration = mix(0.55, 0.95, rainSeed(id, 419));
+    cycles = max(1.0, round(wrap / duration));
+    return time * (cycles / wrap) + rainSeed(id, 421);
 }
 
 inline bool findCloakDripSpawn(
@@ -235,8 +250,11 @@ vertex RainOutput vertex_cloak_drip(
         float2(-1.0, 0.0), float2(1.0, 1.0), float2(-1.0, 1.0)
     };
 
+    float cycles;
+    float phase = cloakDripPhase(id, time, max(rain.windAndSpeed.w, 1.0), cycles);
+    uint drop = rainCycleSeed(id, phase, cycles);
     float3 spawnPos = float3(0.0);
-    bool found = findCloakDripSpawn(id, rain, rainMatrix, rainDepth, spawnPos);
+    bool found = findCloakDripSpawn(drop, rain, rainMatrix, rainDepth, spawnPos);
 
     RainOutput out;
     if (!found) {
@@ -250,10 +268,7 @@ vertex RainOutput vertex_cloak_drip(
 
     float groundY = rainSurfaceHeight(spawnPos.xz, rain);
     float fallHeight = max(spawnPos.y - groundY, 0.05);
-    float wrap = max(rain.windAndSpeed.w, 1.0);
-    float duration = mix(0.55, 0.95, rainSeed(id, 419));
-    float cycles = max(1.0, round(wrap / duration));
-    float life = fract(time * (cycles / wrap) + rainSeed(id, 421));
+    float life = fract(phase);
 
     // Brief swell on the cloak hem before detaching with gravity acceleration.
     float detachPoint = 0.16;
@@ -350,7 +365,12 @@ vertex RainSplashOutput vertex_rain_splash(
     float progress;
     if (id < 48u) {
         float3 spawnPos = float3(0.0);
-        if (!findCloakDripSpawn(id, rain, rainMatrix, rainDepth, spawnPos)) {
+        // The splash belongs to the drip that just landed, one cycle behind the new drip.
+        float cycles;
+        float phase = cloakDripPhase(id, time, wrap, cycles);
+        float previous = phase < 1.0 ? cycles - 1.0 : floor(phase) - 1.0;
+        uint landed = rainCycleSeed(id, previous, cycles);
+        if (!findCloakDripSpawn(landed, rain, rainMatrix, rainDepth, spawnPos)) {
             RainSplashOutput emptyOut;
             emptyOut.position = float4(0.0, 0.0, -2.0, 1.0);
             emptyOut.uv = float2(0.0);
@@ -360,14 +380,16 @@ vertex RainSplashOutput vertex_rain_splash(
             return emptyOut;
         }
         hitWorld = float3(spawnPos.x, rainSurfaceHeight(spawnPos.xz, rain), spawnPos.z);
-        float duration = mix(0.55, 0.95, rainSeed(id, 419));
-        float cycles = max(1.0, round(wrap / duration));
-        progress = fract(time * (cycles / wrap) + rainSeed(id, 421));
+        progress = fract(phase);
     } else {
         // Place configured focus splashes tightly around the central model & pedestal so drops bounce off the mesh.
         bool centerFocus = id < uint(max(rain.splashParams.w, 0.0));
-        float radialSeed = rainSeed(id, 307);
-        float angle = rainSeed(id, 311) * 2.0 * M_PI_F;
+        float cycles = floor(mix(2200.0, 4400.0, rainSeed(id, 313)));
+        float phase = time * (cycles / wrap) + rainSeed(id, 317);
+        progress = fract(phase);
+        uint splash = rainCycleSeed(id, phase, cycles);
+        float radialSeed = rainSeed(splash, 307);
+        float angle = rainSeed(splash, 311) * 2.0 * M_PI_F;
         float radius = centerFocus
             ? mix(0.02, 1.20, sqrt(radialSeed))
             : mix(0.85, 3.85, pow(radialSeed, 0.85));
@@ -397,9 +419,6 @@ vertex RainSplashOutput vertex_rain_splash(
                 hitWorld = mix(topWorld, bottomWorld, hitT);
             }
         }
-
-        float cycles = floor(mix(2200.0, 4400.0, rainSeed(id, 313)));
-        progress = fract(time * (cycles / wrap) + rainSeed(id, 317));
     }
 
     float3x3 viewRotation(camera.viewMatrix[0].xyz, camera.viewMatrix[1].xyz, camera.viewMatrix[2].xyz);

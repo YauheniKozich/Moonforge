@@ -39,14 +39,17 @@ inline float2 rainRippleLayerInv(float2 uv, float time, float cyclesPer1024, flo
                                  float invWidthSq, float slopeScale = 0.0036, float secondaryWeight = 1.0) {
     float2 cell = floor(uv);
     half2 local = half2(fract(uv));
-    half h1 = half(rainHash21(cell + float2(seedBias, seedBias * 1.73)));
-    half h2 = half(rainHash21(cell * 1.37 + float2(19.1, 7.3) + seedBias));
-    half h3 = half(rainHash21(cell * 2.11 + float2(3.7, 29.9) + seedBias));
+    float offset = rainHash21(cell * 2.11 + float2(3.7, 29.9) + seedBias);
+    float phase = time * (cyclesPer1024 / 1024.0) + offset;
+    float cycle = floor(phase);
+    if (cycle >= cyclesPer1024) cycle = 0.0;
+    half age = half(fract(phase));
 
-    // Center stays within [0.28, 0.72] and max radius <= 0.24 so rings stay inside one cell.
+    // Move the center only between rings, keeping the full wave inside its cell.
+    float2 origin = cell + float2(seedBias, seedBias * 1.73) + cycle * float2(0.73, 1.37);
+    half h1 = half(rainHash21(origin));
+    half h2 = half(rainHash21(origin + float2(19.1, 7.3)));
     half2 center = half2(0.28h + 0.44h * h1, 0.28h + 0.44h * h2);
-    half age = half(fract(time * (cyclesPer1024 / 1024.0))) + h3;
-    age -= floor(age);
 
     half2 delta = local - center;
     half dist = length(delta);
