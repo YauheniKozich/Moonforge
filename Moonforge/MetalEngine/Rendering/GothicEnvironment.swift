@@ -372,6 +372,40 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         return true
     }
 
+    func drawOverlays(using encoder: MTLRenderCommandEncoder, uniforms: Uniforms, time: Float) {
+        encoder.setRenderPipelineState(fireflyPipeline)
+        // Test scene depth but do not occlude other particles or write to the depth buffer.
+        encoder.setDepthStencilState(skyDepth)
+        var camera = uniforms
+        var animationTime = time
+        var fireflyParams = MetalConfiguration.Fireflies.shaderParameters
+        encoder.setVertexBytes(&camera, length: MemoryLayout<Uniforms>.stride, index: 2)
+        encoder.setVertexBytes(&animationTime, length: MemoryLayout<Float>.stride, index: 5)
+        encoder.setVertexBytes(&fireflyParams, length: MemoryLayout<FireflyParameters>.stride, index: 12)
+        encoder.setFragmentBytes(&fireflyParams, length: MemoryLayout<FireflyParameters>.stride, index: 12)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: MetalConfiguration.Fireflies.count)
+
+        rainSystem.draw(using: encoder, uniforms: uniforms, time: time, depthStencil: skyDepth)
+    }
+}
+
+// MARK: - Model shadow pipelines
+
+extension GothicEnvironment {
+    func prepareModelShadowPipeline() {
+        guard let descriptor = ModelIOGeometry.makeStandardVertexDescriptor(),
+              let layout = SnapshotBuilder.makeShadowVertexLayout(from: descriptor) else {
+            Self.shadowLogger.error("Could not derive the standard model shadow layout")
+            return
+        }
+        _ = shadowPipelineOrLog(for: layout, alphaTested: layout.uvOffset != nil)
+    }
+
+    func cachedShadowPipeline(for layout: ShadowVertexLayout, alphaTested: Bool) -> MTLRenderPipelineState? {
+        let key = ShadowPipelineKey(layout: layout, alphaTested: alphaTested)
+        return shadowPipelinesLock.withLock { $0[key] }
+    }
+
     private func shadowPipelineOrLog(for layout: ShadowVertexLayout, alphaTested: Bool) -> MTLRenderPipelineState? {
         let key = ShadowPipelineKey(layout: layout, alphaTested: alphaTested)
         if failedShadowPipelinesLock.withLock({ $0.contains(key) }) {
@@ -389,8 +423,7 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
     }
 
     private func shadowPipeline(for layout: ShadowVertexLayout, alphaTested: Bool) throws -> MTLRenderPipelineState {
-        let key = ShadowPipelineKey(layout: layout, alphaTested: alphaTested)
-        if let cached = shadowPipelinesLock.withLock({ $0[key] }) {
+        if let cached = cachedShadowPipeline(for: layout, alphaTested: alphaTested) {
             return cached
         }
 
@@ -414,27 +447,12 @@ final class GothicEnvironment: SceneEnvironmentRendering, @unchecked Sendable {
         descriptor.depthAttachmentPixelFormat = .depth32Float
 
         let state = try device.makeRenderPipelineState(descriptor: descriptor)
+        let key = ShadowPipelineKey(layout: layout, alphaTested: alphaTested)
         return shadowPipelinesLock.withLock { cache in
             if let existing = cache[key] { return existing }
             cache[key] = state
             return state
         }
-    }
-
-    func drawOverlays(using encoder: MTLRenderCommandEncoder, uniforms: Uniforms, time: Float) {
-        encoder.setRenderPipelineState(fireflyPipeline)
-        // Test scene depth but do not occlude other particles or write to the depth buffer.
-        encoder.setDepthStencilState(skyDepth)
-        var camera = uniforms
-        var animationTime = time
-        var fireflyParams = MetalConfiguration.Fireflies.shaderParameters
-        encoder.setVertexBytes(&camera, length: MemoryLayout<Uniforms>.stride, index: 2)
-        encoder.setVertexBytes(&animationTime, length: MemoryLayout<Float>.stride, index: 5)
-        encoder.setVertexBytes(&fireflyParams, length: MemoryLayout<FireflyParameters>.stride, index: 12)
-        encoder.setFragmentBytes(&fireflyParams, length: MemoryLayout<FireflyParameters>.stride, index: 12)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 6, instanceCount: MetalConfiguration.Fireflies.count)
-
-        rainSystem.draw(using: encoder, uniforms: uniforms, time: time, depthStencil: skyDepth)
     }
 }
 

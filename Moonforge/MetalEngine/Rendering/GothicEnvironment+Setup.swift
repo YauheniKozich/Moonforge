@@ -74,6 +74,8 @@ extension GothicEnvironment {
             stoneNoise: stoneNoise
         )
         try Task.checkCancellation()
+        environment.prepareModelShadowPipeline()
+        try Task.checkCancellation()
         return environment
     }
 

@@ -246,6 +246,10 @@ final class ModelIOGeometry: GeometrySource {
         return SubmeshBounds(center: center, halfExtents: halfExtents)
     }
 
+    static func makeStandardVertexDescriptor() -> MTLVertexDescriptor? {
+        MTKMetalVertexDescriptorFromModelIO(makeMDLVertexDescriptor())
+    }
+
     private static func makeMDLVertexDescriptor() -> MDLVertexDescriptor {
         let descriptor = MDLVertexDescriptor()
         descriptor.attributes[0] = MDLVertexAttribute(

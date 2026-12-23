@@ -98,9 +98,7 @@ struct SnapshotBuilder {
         )
     }
 
-    // MARK: - Private Helpers
-
-    private static func makeShadowVertexLayout(from descriptor: MTLVertexDescriptor) -> ShadowVertexLayout? {
+    static func makeShadowVertexLayout(from descriptor: MTLVertexDescriptor) -> ShadowVertexLayout? {
         guard let positionAttr = descriptor.attributes[0],
               positionAttr.format != .invalid,
               let layout = descriptor.layouts[positionAttr.bufferIndex],
@@ -120,6 +118,8 @@ struct SnapshotBuilder {
         )
     }
     
+    // MARK: - Private Helpers
+
     private static func buildSubmeshSnapshots(
         from submeshes: [SubmeshGeometry],
         modelTextureEnabled: Bool

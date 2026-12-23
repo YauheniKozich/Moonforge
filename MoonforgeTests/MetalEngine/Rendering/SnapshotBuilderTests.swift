@@ -273,6 +273,47 @@ struct SnapshotBuilderTests {
         #expect(bloom.compositeAndVignette.x == MetalConfiguration.Bloom.compositeIntensity)
     }
 
+    @Test
+    func testEnvironmentPreparesModelShadowPipelineAndBuildsCubePipelineOnDemand() async throws {
+        let device = try requireDevice()
+        let library = try device.makeDefaultLibrary(bundle: .main)
+        let queue = try #require(device.makeCommandQueue())
+        let environment = try await GothicEnvironment.prepare(
+            commandQueue: queue, library: library, depthStencilPixelFormat: .depth32Float, sampleCount: 1
+        )
+        let model = try await makeRainTestSnapshot(device: device, mainLibrary: library)
+        let modelLayout = try #require(model.shadowVertexLayout)
+        let prepared = try #require(environment.cachedShadowPipeline(for: modelLayout, alphaTested: true))
+        #expect(environment.cachedShadowPipeline(for: modelLayout, alphaTested: false) == nil)
+
+        let cube = try CubeGeometry(device: device)
+        let cubeSnapshot = SnapshotBuilder.build(
+            geometry: cube,
+            resources: .init(
+                pipeline: try makePipelineState(device: device, vertexDescriptor: cube.vertexDescriptor),
+                opaquePipeline: nil,
+                depthStencil: try #require(makeDepthStencilState(device: device)),
+                sampler: nil, texture: nil
+            ),
+            rotation: .zero,
+            cameraState: CameraState(yaw: 0, pitch: 0, distance: 3, pan: .zero),
+            drawableSize: CGSize(width: 128, height: 128),
+            modelTextureEnabled: false
+        )
+        let cubeLayout = try #require(cubeSnapshot.shadowVertexLayout)
+        let buffer = try #require(queue.makeCommandBuffer())
+        #expect(environment.encodeShadows(using: buffer, snapshot: model))
+        #expect(environment.cachedShadowPipeline(for: modelLayout, alphaTested: true) === prepared)
+        #expect(environment.cachedShadowPipeline(for: cubeLayout, alphaTested: false) == nil)
+        #expect(environment.encodeShadows(using: buffer, snapshot: cubeSnapshot))
+        #expect(environment.cachedShadowPipeline(for: cubeLayout, alphaTested: false) != nil)
+        await withCheckedContinuation { continuation in
+            buffer.addCompletedHandler { _ in continuation.resume() }
+            buffer.commit()
+        }
+        #expect(buffer.error == nil)
+    }
+
     @Test @MainActor
     func testFrameSubmissionRequiresEnvironment() async throws {
         let device = try requireDevice()
