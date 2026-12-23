@@ -12,9 +12,7 @@ import os
 
 // MARK: - Camera State
 
-/// Значение состояния камеры — безопасно для копирования между потоками.
-/// Используется для double buffering: пока render thread рисует с позицией А,
-/// main thread может вычислять позицию Б без интерференции.
+/// Копия состояния камеры для расчёта матрицы вида текущего кадра.
 struct CameraState: Sendable {
     var yaw: Float
     var pitch: Float

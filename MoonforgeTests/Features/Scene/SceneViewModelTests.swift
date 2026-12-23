@@ -22,6 +22,35 @@ struct SceneViewModelTests {
         #expect(viewModel.errorMessage == nil)
     }
 
+    @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
+    func testSceneStateTracksRendererLoadingIndependentlyOfDebugPolling() throws {
+        let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
+        renderer.availableGeometries = ["cube", "model"]
+        renderer.currentGeometryName = ""
+        renderer.textureEnabled = false
+        let viewModel = try makeSceneViewModelForTests(renderer: renderer)
+        #expect(viewModel.availableGeometries == ["cube", "model"])
+        #expect(viewModel.selectedGeometry == "cube")
+        #expect(!viewModel.modelTextureEnabled)
+
+        renderer.delegate?.renderer(renderer, didChangeLoadingState: true)
+        renderer.availableGeometries.append("usdz")
+        renderer.currentGeometryName = "model"
+        renderer.textureEnabled = true
+        renderer.delegate?.renderer(renderer, didChangeLoadingState: false)
+        #expect(!viewModel.isDebugPolling)
+        #expect(viewModel.availableGeometries == ["cube", "model", "usdz"])
+        #expect(viewModel.selectedGeometry == "model")
+        #expect(viewModel.modelTextureEnabled)
+
+        renderer.currentGeometryName = "usdz"
+        renderer.textureEnabled = false
+        viewModel.startDebugPolling()
+        defer { viewModel.stopDebugPolling() }
+        #expect(viewModel.selectedGeometry == "model")
+        #expect(viewModel.modelTextureEnabled)
+    }
+
     // MARK: - Sensitivity Update Tests
 
     @Test(.enabled(if: MTLCreateSystemDefaultDevice() != nil))
@@ -124,7 +153,7 @@ struct SceneViewModelTests {
     func testReturningToCurrentGeometrySupersedesPendingSwitch() async throws {
         let renderer = try TestSceneRenderer(device: requireTestMetalDevice())
         let viewModel = try makeSceneViewModelForTests(renderer: renderer)
-        viewModel.selectedGeometry = "cube"
+        #expect(viewModel.selectedGeometry == "cube")
         var finish: CheckedContinuation<Void, Never>?
         await withCheckedContinuation { started in
             renderer.beforeSwitch = { name in
@@ -156,6 +185,7 @@ struct SceneViewModelTests {
         viewModel.selectGeometry("model")
         await viewModel.geometryTask?.value
         #expect(viewModel.errorMessage != nil)
+        #expect(viewModel.selectedGeometry == "cube")
         renderer.beforeSwitch = nil
         viewModel.retry()
         await viewModel.geometryTask?.value
@@ -211,7 +241,6 @@ struct SceneViewModelTests {
         let viewModel = SceneViewModel(
             switchGeometryUseCase: DefaultSwitchGeometryUseCase(sceneService: sceneService, logger: TestAppLogger()),
             toggleModelTextureUseCase: useCase,
-            sceneService: sceneService,
             renderer: renderer,
             logger: TestAppLogger()
         )
@@ -430,7 +459,6 @@ func makeSceneViewModelForTests(renderer: TestSceneRenderer? = nil) throws -> Sc
     return SceneViewModel(
         switchGeometryUseCase: DefaultSwitchGeometryUseCase(sceneService: sceneService, logger: appLogger),
         toggleModelTextureUseCase: DefaultToggleModelTextureUseCase(sceneService: sceneService, logger: appLogger),
-        sceneService: sceneService,
         renderer: renderer,
         logger: appLogger
     )

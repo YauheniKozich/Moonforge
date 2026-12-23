@@ -16,16 +16,8 @@ private let drawableSignpostLog = OSLog(subsystem: "qwerty.MyMetal", category: "
 
 /// Base renderer with common Metal infrastructure.
 ///
-/// Thread safety model:
-/// - @MainActor: setup, rotate, camera controls, geometry switching, state mutations
-/// - @MainActor: setup, draw(in:), geometry switching, state, snapshot building, MetalRendererDelegate callbacks
-/// - nonisolated: cleanup (any thread), updateDrawableSize (MTKView callbacks), pause/resume locks
-/// - frameRenderer.snapshotLock: protects snapshot between Main thread (writer) and render thread (reader)
-///
-/// Architecture:
-/// - Delegates rendering logic to components: CameraComponent, RenderTimingComponent, SnapshotBuilder, GeometryDrawEncoder
-/// - Composes scene environment passes through `SceneEnvironmentRendering`
-/// - Uses double-buffering: Main thread mutates state, render thread reads immutable snapshots
+/// Scene updates, snapshot creation and frame submission run on the main actor.
+/// Nonisolated cleanup detaches the environment before scheduling main-actor teardown.
 @MainActor
 class BaseRenderer: MetalRenderable, MetalViewRendering {
     weak var delegate: MetalRendererDelegate?
@@ -199,10 +191,9 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
         guard transparentDepthStencil != nil else { throw MetalError.bufferCreationFailed }
         createSampler()
-        let bloom = try BloomPostProcessor(
+        frameRenderer.bloom = try BloomPostProcessor(
             device: device, library: library, format: metalView.colorPixelFormat, sceneSampleCount: sceneSampleCount
         )
-        frameRenderer.bloomLock.withLock { $0 = bloom }
 
         if textureRepository.hasBundledTexture {
             textureLoadTask = Task { [weak self] in
@@ -461,7 +452,7 @@ class BaseRenderer: MetalRenderable, MetalViewRendering {
 
             pipelineManager.cleanup()
             textureRepository.cleanup()
-            frameRenderer.bloomLock.withLock { $0 = nil }
+            frameRenderer.bloom = nil
 
             renderState.currentGeometry = nil
             renderState.currentPipeline = nil

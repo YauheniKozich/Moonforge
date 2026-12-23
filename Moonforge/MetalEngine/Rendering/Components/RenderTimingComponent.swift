@@ -14,7 +14,7 @@ import os
 /// Потокобезопасный компонент для отслеживания времени кадров и delta time.
 ///
 /// Модель потокобезопасности:
-/// - update: вызывается каждый кадр (render thread)
+/// - updateFrame: вызывается после отправки кадра в очередь Metal
 /// - deltaTime, currentFPS: чтение из любого потока
 /// - reset: сброс при переходе в background
 final class RenderTimingComponent: Sendable {

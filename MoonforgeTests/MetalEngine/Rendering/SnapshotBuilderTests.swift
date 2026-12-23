@@ -273,7 +273,7 @@ struct SnapshotBuilderTests {
         #expect(bloom.compositeAndVignette.x == MetalConfiguration.Bloom.compositeIntensity)
     }
 
-    @Test
+    @Test @MainActor
     func testFrameSubmissionRequiresEnvironment() async throws {
         let device = try requireDevice()
         let library = try device.makeDefaultLibrary(bundle: .main)
@@ -281,7 +281,7 @@ struct SnapshotBuilderTests {
         let snapshot = try await makeRainTestSnapshot(device: device, mainLibrary: library)
         renderer.snapshotLock.withLock { $0 = snapshot }
         let bloom = try BloomPostProcessor(device: device, library: library, format: .bgra8Unorm_srgb, sceneSampleCount: 1)
-        renderer.bloomLock.withLock { $0 = bloom }
+        renderer.bloom = bloom
         let queue = try #require(device.makeCommandQueue())
         let submitted = renderer.submit(
             size: CGSize(width: 128, height: 128), clearColor: MTLClearColor(),

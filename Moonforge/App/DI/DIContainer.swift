@@ -87,8 +87,7 @@ final class DIContainer {
     @MainActor
     func makeSceneUseCases(renderer: SceneRenderer) -> (
         switchGeometryUseCase: SwitchGeometryUseCase,
-        toggleModelTextureUseCase: ToggleModelTextureUseCase,
-        sceneService: SceneServiceProtocol
+        toggleModelTextureUseCase: ToggleModelTextureUseCase
     ) {
         let sceneService = SceneServiceAdapter(renderer: renderer, logger: metalLogger)
 
@@ -102,7 +101,7 @@ final class DIContainer {
             logger: logger
         )
 
-        return (switchGeometryUseCase, toggleModelTextureUseCase, sceneService)
+        return (switchGeometryUseCase, toggleModelTextureUseCase)
     }
 
     @MainActor
@@ -112,7 +111,6 @@ final class DIContainer {
         return SceneViewModel(
             switchGeometryUseCase: useCases.switchGeometryUseCase,
             toggleModelTextureUseCase: useCases.toggleModelTextureUseCase,
-            sceneService: useCases.sceneService,
             renderer: renderer,
             debugInfoProvider: renderer,
             objectRotator: renderer,

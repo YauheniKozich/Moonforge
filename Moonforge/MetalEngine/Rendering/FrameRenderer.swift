@@ -5,11 +5,12 @@ import os
 /// Publishes frame resources independently and retains them throughout command encoding.
 final class FrameRenderer: Sendable {
     let snapshotLock = OSAllocatedUnfairLock<RenderSnapshot?>(initialState: nil)
-    let bloomLock = OSAllocatedUnfairLock<BloomPostProcessor?>(initialState: nil)
+    @MainActor var bloom: BloomPostProcessor?
     let environmentLock = OSAllocatedUnfairLock<(any SceneEnvironmentRendering)?>(initialState: nil)
 
     typealias PresentationTarget = (drawable: MTLDrawable, texture: MTLTexture)
 
+    @MainActor
     func submit(
         size: CGSize,
         clearColor: MTLClearColor,
@@ -28,12 +29,8 @@ final class FrameRenderer: Sendable {
             width: max(1, (size.width * scale).rounded()),
             height: max(1, (size.height * scale).rounded())
         )
-        // Retain this frame's processor even if screen teardown clears the cache.
-        let bloomContext = bloomLock.withLock { processor -> (BloomPostProcessor, BloomPostProcessor.Frame)? in
-            guard let processor, let frame = processor.frame(for: scaledSize, outputSize: size) else { return nil }
-            return (processor, frame)
-        }
-        guard let (processor, frame) = bloomContext else { return false }
+        guard let processor = bloom,
+              let frame = processor.frame(for: scaledSize, outputSize: size) else { return false }
 
         guard let cmdBuffer = commandQueue.makeCommandBuffer() else { return false }
         let encodedShadows = environment.encodeShadows(using: cmdBuffer, snapshot: snapshot)
@@ -64,6 +61,7 @@ final class FrameRenderer: Sendable {
         return true
     }
 
+    @MainActor
     private func encodeScenePass(
         to encoder: MTLRenderCommandEncoder,
         snapshot: RenderSnapshot,

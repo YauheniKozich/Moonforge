@@ -3,17 +3,17 @@
 #endif
 @preconcurrency import MetalKit
 
-/// Mutable CPU state is accessed only under FrameRenderer.bloomLock. Frame textures are
-/// encoded sequentially from @MainActor on the renderer's single command queue; Metal tracks hazards.
-final class BloomPostProcessor: @unchecked Sendable {
-    static let scenePixelFormat = MetalConfiguration.Bloom.scenePixelFormat
+/// Keeps the frame cache and MetalFX scaler mutations on the same actor as frame submission.
+@MainActor
+final class BloomPostProcessor {
+    nonisolated static let scenePixelFormat = MetalConfiguration.Bloom.scenePixelFormat
     static let pyramidLevels = MetalConfiguration.Bloom.pyramidLevels
 
-    struct Frame: @unchecked Sendable {
+    struct Frame {
         let scene: MTLTexture
         let upscaledScene: MTLTexture?
         #if canImport(MetalFX)
-        let spatialScaler: (any MTLFXSpatialScaler)?
+        fileprivate let spatialScaler: (any MTLFXSpatialScaler)?
         #endif
         let multisample: MTLTexture?
         let depth: MTLTexture

@@ -17,16 +17,11 @@ final class SceneDebugService {
 
     var fps: Double?
     var debugInfo: RenderDebugInfo?
-    var availableGeometries: [String] = []
-    var selectedGeometry: String = ""
-    var modelTextureEnabled: Bool = true
 
     // MARK: - Private Properties
 
     @ObservationIgnored
     private let debugInfoProvider: RenderDebugInfoProvider
-    @ObservationIgnored
-    private let sceneService: SceneServiceProtocol
     @ObservationIgnored
     private var debugInfoTask: Task<Void, Never>?
     @ObservationIgnored
@@ -40,12 +35,10 @@ final class SceneDebugService {
 
     init(
         debugInfoProvider: RenderDebugInfoProvider,
-        sceneService: SceneServiceProtocol,
         interval: Duration = .milliseconds(500),
         clock: any Clock<Duration> = ContinuousClock()
     ) {
         self.debugInfoProvider = debugInfoProvider
-        self.sceneService = sceneService
         self.interval = interval
         self.clock = clock
     }
@@ -119,22 +112,6 @@ final class SceneDebugService {
     // MARK: - Private Methods
 
     private func updateDebugInfo() {
-        // Получаем debug info от рендерера
         debugInfo = debugInfoProvider.debugInfo
-
-        // Обновляем данные из scene service
-        let names = sceneService.getAvailableGeometries()
-        if !names.isEmpty {
-            availableGeometries = names
-        }
-
-        let current = sceneService.getCurrentGeometry()
-        if !current.isEmpty {
-            selectedGeometry = current
-        } else if selectedGeometry.isEmpty, let first = names.first {
-            selectedGeometry = first
-        }
-
-        modelTextureEnabled = sceneService.isModelTextureEnabled()
     }
 }
