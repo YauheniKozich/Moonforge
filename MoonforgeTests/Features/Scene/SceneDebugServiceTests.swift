@@ -16,15 +16,12 @@ import Testing
 @MainActor
 struct SceneDebugServiceTests {
     private let provider: TestDebugInfoProvider
-    private let service: TestSceneService
     private let sut: SceneDebugService
 
     init() {
         let provider = TestDebugInfoProvider()
-        let service = TestSceneService()
         self.provider = provider
-        self.service = service
-        self.sut = SceneDebugService(debugInfoProvider: provider, sceneService: service)
+        self.sut = SceneDebugService(debugInfoProvider: provider)
     }
 
     // MARK: - Helpers
@@ -55,8 +52,6 @@ struct SceneDebugServiceTests {
         #expect(!sut.isPolling)
         #expect(provider.queryCount == 0)
         #expect(sut.debugInfo == nil)
-        #expect(sut.availableGeometries.isEmpty)
-        #expect(sut.selectedGeometry == "")
     }
 
     @Test
@@ -67,9 +62,6 @@ struct SceneDebugServiceTests {
         #expect(sut.isPolling)
         #expect(provider.queryCount == 1)
         #expect(sut.debugInfo?.sessionId == "test-session")
-        #expect(sut.availableGeometries == ["cube", "model"])
-        #expect(sut.selectedGeometry == "cube")
-        #expect(sut.modelTextureEnabled)
     }
 
     @Test
@@ -128,7 +120,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -161,7 +152,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -190,7 +180,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -238,7 +227,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -270,7 +258,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -309,7 +296,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -342,7 +328,6 @@ struct SceneDebugServiceTests {
         let clock = TestClock()
         let customSut = SceneDebugService(
             debugInfoProvider: provider,
-            sceneService: service,
             clock: clock
         )
         defer { customSut.stopPolling() }
@@ -567,33 +552,4 @@ private final class TestDebugInfoProvider: RenderDebugInfoProvider {
         }
         queryContinuations = remaining
     }
-}
-
-@MainActor
-private final class TestSceneService: SceneServiceProtocol {
-    var availableGeometries = ["cube", "model"]
-    var currentGeometry = "cube"
-    var isTextureEnabled = true
-
-    func switchGeometry(to name: String) async throws {
-        currentGeometry = name
-    }
-
-    func toggleModelTexture() async {
-        isTextureEnabled.toggle()
-    }
-
-    func getAvailableGeometries() -> [String] {
-        availableGeometries
-    }
-
-    func getCurrentGeometry() -> String {
-        currentGeometry
-    }
-
-    func isModelTextureEnabled() -> Bool {
-        isTextureEnabled
-    }
-
-    func updateMoon(azimuth: Float, elevation: Float) {}
 }

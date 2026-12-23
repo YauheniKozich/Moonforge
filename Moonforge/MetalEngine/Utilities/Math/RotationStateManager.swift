@@ -36,7 +36,6 @@ struct RotationStateData: Sendable {
 // MARK: - Thread-Safe Manager
 
 /// Thread-safe rotation state manager using OSAllocatedUnfairLock.
-/// Can be called from any thread (Main thread for UI input, Metal thread for rendering).
 final class RotationStateManager: Sendable {
     private let stateLock = OSAllocatedUnfairLock(initialState: RotationStateData())
 

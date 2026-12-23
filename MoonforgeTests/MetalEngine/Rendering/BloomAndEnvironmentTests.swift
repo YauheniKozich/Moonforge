@@ -11,7 +11,7 @@ struct BloomAndEnvironmentTests {
         try #require(MTLCreateSystemDefaultDevice())
     }
 
-    @Test
+    @Test @MainActor
     func testBloomHandlesMissingAndSinglePixelTargets() throws {
         let device = try requireDevice()
         let library = try device.makeDefaultLibrary(bundle: .main)
@@ -39,7 +39,7 @@ struct BloomAndEnvironmentTests {
         }
     }
 
-    @Test
+    @Test @MainActor
     func testBloomPostProcessorBuildsPyramidFrameAndEncodes() throws {
         let device = try requireDevice()
         let library = try device.makeDefaultLibrary(bundle: .main)
@@ -130,7 +130,7 @@ struct BloomAndEnvironmentTests {
         let bloom = try BloomPostProcessor(device: device, library: library, format: layer.pixelFormat, sceneSampleCount: 1)
         renderer.environmentLock.withLock { $0 = environment }
         renderer.snapshotLock.withLock { $0 = snapshot }
-        renderer.bloomLock.withLock { $0 = bloom }
+        renderer.bloom = bloom
 
         var requests = 0
         func submit(_ size: CGSize) -> Bool {
@@ -281,6 +281,7 @@ extension BloomAndEnvironmentTests {
         let target: MTLTexture
     }
 
+    @MainActor
     private func renderScene(
         pass: MTLRenderPassDescriptor,
         context: SceneRenderContext

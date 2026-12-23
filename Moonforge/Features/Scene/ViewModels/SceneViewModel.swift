@@ -53,19 +53,11 @@ final class SceneViewModel: MetalRendererDelegate {
         set { debugService.debugInfo = newValue }
     }
 
-    var availableGeometries: [String] {
-        debugService.availableGeometries
-    }
+    // MARK: - Scene State
 
-    var selectedGeometry: String {
-        get { debugService.selectedGeometry }
-        set { debugService.selectedGeometry = newValue }
-    }
-
-    var modelTextureEnabled: Bool {
-        get { debugService.modelTextureEnabled }
-        set { debugService.modelTextureEnabled = newValue }
-    }
+    private(set) var availableGeometries: [String] = []
+    private(set) var selectedGeometry = ""
+    private(set) var modelTextureEnabled = true
 
     // MARK: - Private Properties
 
@@ -88,7 +80,6 @@ final class SceneViewModel: MetalRendererDelegate {
     init(
         switchGeometryUseCase: SwitchGeometryUseCase,
         toggleModelTextureUseCase: ToggleModelTextureUseCase,
-        sceneService: SceneServiceProtocol,
         renderer: MetalRenderable,
         debugInfoProvider: RenderDebugInfoProvider? = nil,
         objectRotator: ObjectRotating? = nil,
@@ -108,12 +99,9 @@ final class SceneViewModel: MetalRendererDelegate {
             logger.log("Renderer doesn't conform to RenderDebugInfoProvider — using empty provider", level: .warning)
         }
 
-        self.debugService = SceneDebugService(
-            debugInfoProvider: resolvedDebugProvider,
-            sceneService: sceneService
-        )
-
+        self.debugService = SceneDebugService(debugInfoProvider: resolvedDebugProvider)
         renderer.delegate = self
+        refreshSceneState()
     }
 
     deinit {
@@ -122,6 +110,13 @@ final class SceneViewModel: MetalRendererDelegate {
     }
 
     // MARK: - State Updates
+
+    private func refreshSceneState() {
+        availableGeometries = switchGeometryUseCase.getAvailableGeometries()
+        let current = switchGeometryUseCase.getCurrentGeometry()
+        selectedGeometry = current.isEmpty ? (availableGeometries.first ?? "") : current
+        modelTextureEnabled = toggleModelTextureUseCase.isModelTextureEnabled()
+    }
 
     func updateRotationSensitivity(_ value: Double) {
         rotationSensitivity = value
@@ -261,6 +256,7 @@ final class SceneViewModel: MetalRendererDelegate {
     @MainActor
     func renderer(_ renderer: MetalRenderable, didChangeLoadingState isLoading: Bool) {
         isRendererLoading = isLoading
+        if !isLoading { refreshSceneState() }
     }
 }
 

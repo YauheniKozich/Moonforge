@@ -10,17 +10,7 @@ import simd
 
 // MARK: - Snapshot Builder
 
-/// Pure value-type builder for creating RenderSnapshot instances.
-///
-/// This is the core of the "double buffering" approach:
-/// - Main thread mutates state (camera, rotation, etc.)
-/// - Render thread reads immutable snapshot copies
-/// - No data races, no locks needed during rendering
-///
-/// Thread safety:
-/// - This struct is stateless — all methods are pure functions
-/// - Safe to call from any thread
-/// - Typically called from render thread before each frame
+/// Captures scene state and Metal resources for a single frame without retaining mutable scene state.
 struct SnapshotBuilder {
     struct Resources {
         let pipeline: MTLRenderPipelineState
