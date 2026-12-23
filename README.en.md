@@ -28,16 +28,38 @@ Recorded on an iPhone 12. The clips show rain, cloak drips, puddles and interact
 1. Open `Moonforge.xcodeproj` and select the shared `Moonforge` scheme. Use Xcode 26 or later with the Metal toolchain and a Swift 6.2+ compiler for `@concurrent`. Both targets use Swift 6 language mode.
 2. Run on a Metal-capable iOS 18+ device or simulator. Metal tests require an available `MTLDevice`.
 3. Drag to orbit and pinch to zoom. In Simulator, Shift-drag vertically to zoom.
-4. Open the sliders panel to switch between Sorceress (`usdz`), an icosahedron (`model`) and a procedural cube (`cube`). Use the gear for appearance, frame rate, camera sensitivity and moon lighting.
+4. Open the sliders panel to switch between Sorceress (`usdz`), an icosphere (`model`) and a procedural cube (`cube`). Use the gear for appearance, frame rate, camera sensitivity and moon lighting.
 
 ## Rendering
 
 [SceneView](Moonforge/Features/Scene/Views/SceneView.swift) embeds an `MTKView` in SwiftUI. [SceneRenderer](Moonforge/MetalEngine/Rendering/SceneRenderer.swift) loads the model and environment. The scene combines a cylindrical panorama, stone arches, lanterns, fireflies and a wet pedestal.
 
-- **Depth and lighting.** The environment caches shadow and rain depth maps. The rain system uses depth along the rain direction to locate impacts and the lower edges of the cloak. The shaders draw drips, splashes, wet surfaces, reflected silhouettes, ripples and contact shadows.
+### How a frame is built
+
+```mermaid
+flowchart TD
+    Model["Model and camera"] --> Snapshot["SnapshotBuilder · scene snapshot"]
+    Setup["GothicEnvironment.prepare"] --> Env["Environment and USDZ shadow pipeline"]
+    Snapshot --> Frame["FrameRenderer.submit · MainActor"]
+    Env --> Frame
+    Frame --> Depth["Shadow and rain depth maps · as needed"]
+    Depth --> Scene["HDR · geometry, sky, fireflies and rain"]
+    Scene --> Bloom["Bloom pyramid"]
+    Bloom --> Output["Acquire drawable · optional MetalFX · composite"]
+    Output --> Display["Present in EDR or SDR"]
+```
+
+- **Shadow pipelines.** [GothicEnvironment.prepare](Moonforge/MetalEngine/Rendering/GothicEnvironment+Setup.swift) builds the alpha-tested shadow pipeline for the standard USDZ vertex layout before the first frame. Other variants are created on first use. The cache key combines `ShadowVertexLayout` and `alphaTested`.
+- **Depth maps.** [GothicEnvironment](Moonforge/MetalEngine/Rendering/GothicEnvironment.swift) reuses the shadow and rain depth maps as the camera moves. Switching geometry, rotating the object, toggling textures or changing the moon direction invalidates the maps.
 - **Geometry.** [GeometryDrawEncoder](Moonforge/MetalEngine/Rendering/Components/GeometryDrawEncoder.swift) separates opaque, alpha-tested and transparent draws. Opaque meshes use back-face culling. Masked geometry can write depth before the color pass. The sky follows opaque geometry.
 - **HDR and post-processing.** [BloomPostProcessor](Moonforge/MetalEngine/Rendering/BloomPostProcessor.swift) uses linear `rgba16Float` at 75% of each drawable dimension, with 4× MSAA where supported. MetalFX spatial upscaling runs on supported devices. Four bloom levels feed the final composite with fitted ACES tone mapping.
 - **Display.** [SceneMetalView](Moonforge/Integrations/MetalEngine/UI/SceneMetalView.swift) configures extended linear sRGB for EDR displays. The composite uses available headroom for highlights. The SDR path uses a dithered `bgra8Unorm_srgb` drawable.
+
+### Rain and splashes
+
+[RainSystem](Moonforge/MetalEngine/Rendering/RainSystem.swift) aligns the depth map with the wind-driven rain. The [rain shader](Moonforge/MetalEngine/Shaders/Environment/Rain.metal) uses it to find surface impacts and places where water can drip from the cloak.
+
+Each drop gets a new pseudorandom position at the start of its cycle and keeps that seed throughout the fall. A cloak splash uses the position of the drip that just landed, even as the next drip starts elsewhere. [Ripple centers](Moonforge/MetalEngine/Shaders/Common/SceneRain.h) move between cycles. The GPU computes these effects without per-drop state on the CPU.
 
 ## Architecture
 
@@ -53,9 +75,11 @@ The app and engine share one Swift module. Directories define logical boundaries
 
 [Engine contracts](Moonforge/MetalEngine/Public/) cover geometry, textures, lighting, camera control, rotation, rendering and diagnostics. [SceneServiceAdapter](Moonforge/Integrations/MetalEngine/Adapters/SceneServiceAdapter.swift) connects these protocols to the domain. The [string catalog](Moonforge/App/Resources/Localizable.xcstrings) contains English and Russian UI strings. Debug labels are in English.
 
+[SceneViewModel](Moonforge/Features/Scene/ViewModels/SceneViewModel.swift) owns the available models, current selection and texture toggle. It reads them at initialization and when loading finishes, then updates them on user actions. [SceneDebugService](Moonforge/Features/Scene/Services/SceneDebugService.swift) stores FPS and polls for diagnostics. Scene controls work independently of polling.
+
 ### Frame lifecycle and concurrency
 
-`MetalViewDelegate` updates an immutable render snapshot on the main actor. `SnapshotBuilder` combines camera matrices, mesh data, pipelines and textures. A zero-sized drawable invalidates the snapshot. Rendering resumes when the viewport and environment are ready. [FrameRenderer](Moonforge/MetalEngine/Rendering/FrameRenderer.swift) encodes the passes and requests the drawable near the final composite.
+`MetalViewDelegate` updates an immutable render snapshot on the main actor. `SnapshotBuilder` combines camera matrices, mesh data, pipelines and textures. A zero-sized drawable invalidates the snapshot. Rendering resumes when the viewport and environment are ready. [FrameRenderer](Moonforge/MetalEngine/Rendering/FrameRenderer.swift) protects the snapshot and environment with separate locks. Frame submission and `BloomPostProcessor` are isolated to `@MainActor`. The renderer requests the drawable after building the bloom pyramid. If the drawable is unavailable, it commits the command buffer only when it encoded depth map updates.
 
 Rendering and debug polling pause while the scene is inactive. Each setup starts a new lifecycle generation so delayed cleanup cannot release a newer session's resources. See [thread safety](MetalEngine/THREAD_SAFETY.md).
 
@@ -114,21 +138,19 @@ xcodebuild "${args[@]}" -configuration Debug -parallel-testing-enabled NO test
 xcodebuild "${args[@]}" -configuration Debug -parallel-testing-enabled NO -enableThreadSanitizer YES test
 ```
 
-[Swift Testing suites](MoonforgeTests/) cover settings, error recovery, resource invalidation, USDZ parsing, camera matrices, frame timing, shader layouts, bloom and rain. [GeometrySwitchTests](MoonforgeTests/MetalEngine/Rendering/GeometrySwitchTests.swift) compares all three switching paths and checks failure and cancellation. The scheme runs tests in Debug with `@testable import Moonforge`.
+[Swift Testing suites](MoonforgeTests/) cover settings, error recovery, resource invalidation, USDZ parsing, camera matrices, frame timing, shader layouts, bloom and rain. [GeometrySwitchTests](MoonforgeTests/MetalEngine/Rendering/GeometrySwitchTests.swift) compares all three switching paths and checks failure and cancellation. [SnapshotBuilderTests](MoonforgeTests/MetalEngine/Rendering/SnapshotBuilderTests.swift) checks that the model shadow pipeline is ready before the first frame and the cube pipeline is created on demand. [SceneViewModelTests](MoonforgeTests/Features/Scene/SceneViewModelTests.swift) verifies that debug polling leaves geometry and texture selection intact. The scheme runs tests in Debug with `@testable import Moonforge`.
 
 ### Local verification
 
-Xcode 27.3, Apple Swift 6.4.4 in Swift 6 mode, iOS Simulator SDK 27.3.
+[Commit `e8b119c`](https://github.com/YauheniKozich/Moonforge/commit/e8b119c9523eaaaee63846cbdb509e049151bf2f) was verified in Xcode 27.3 with Apple Swift 6.4.4 and iOS Simulator SDK 27.3 on an iPhone 18 Pro simulator running iOS 27.2.
 
 | Check | Result |
 | --- | --- |
-| Debug and Release simulator builds | Both succeeded |
-| Swift Testing on iPhone 18 Pro, iOS 27.0 | 173 tests across 18 suites passed, zero skipped |
-| Same suite with Thread Sanitizer | 173 passed, zero skipped, no races reported |
-| Release launch on the same simulator | Sorceress, pedestal and environment visible |
-| SwiftLint 0.65.1, strict without cache | 96 files, zero violations |
+| Debug and Release builds | Both succeeded |
+| Swift Testing in Debug | 175 tests across 18 suites, 0 failures, 0 skipped |
+| SwiftLint 0.65.1 in strict mode | No violations |
 
-An earlier iPhone Duo simulator attempt on iOS 27.3 failed to launch the test host. The results above use iOS 27.0. This verification did not include physical-device GPU profiling.
+An earlier Thread Sanitizer run on an iPhone 18 Pro simulator running iOS 27.0 passed 173 tests with zero skips and no reported races. The current 175-test suite has not been run with Thread Sanitizer.
 
 ## License and credits
 
